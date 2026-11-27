@@ -87,12 +87,17 @@ não é só "mais uma função" — muda o que vale a pena espelhar desde já:
   de vendas nossa também gasta desse mesmo teto). Isso reforça, ainda mais, a importância de
   os vendedores lerem de um espelho local (`olist_contatos`/`olist_produtos`) em vez de ao
   vivo — senão a força de vendas nova vira a maior fonte de chamadas do projeto, não a menor.
-- **Achado nesta sessão, a confirmar com o Rafael**: este ambiente já tem disponível um
-  conjunto de ferramentas com nomes muito parecidos com um CRM/força de vendas pronta
-  (busca de clientes/pedidos/produtos, criação de pedido, ranking de vendedores, carteira de
-  clientes, perfil de cliente). Não confirmei se é o próprio Mercos ou outra ferramenta — vale
-  perguntar ao Rafael antes de desenhar uma força de vendas do zero, porque pode já existir
-  uma integração pronta cobrindo parte do que ele imagina construir.
+- **Confirmado pelo Rafael**: o conjunto de ferramentas achado nesta sessão (busca de
+  clientes/pedidos/produtos, criação de pedido, ranking de vendedores, carteira e perfil de
+  cliente) é o **próprio Mercos**, conectado aqui no Claude como plugin — não é parte da
+  Olist. Olist e Mercos são sistemas independentes, integrados entre si; o Mercos existe
+  porque tem funcionalidades que a Olist não tem (CRM/gestão de força de vendas). Isso é
+  exatamente o sistema que uma força de vendas própria pretenderia substituir.
+- **Consequência prática**: antes de desenhar uma força de vendas do zero, vale usar esse
+  mesmo conector Mercos (já disponível aqui) pra **mapear com precisão o que o Mercos faz que
+  a Olist não faz** — é esse gap específico, e só ele, que uma força de vendas própria
+  precisaria cobrir. Isso é trabalho pra quando essa direção virar projeto de verdade, não
+  agora; registrado aqui pra não ser esquecido.
 
 Isso não entra como uma fase nova agora (é direção, não projeto definido) — fica registrado
 aqui pra influenciar a prioridade das fases que já existem (seção 10) e pra não ser esquecido
