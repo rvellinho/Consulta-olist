@@ -453,6 +453,46 @@ aparece com uma tag "inativo" ao lado do nome na tabela (visível só com a colu
 suficiente — truncamento normal de nome longo pode escondê-la, mesmo comportamento das outras
 colunas).
 
+### Fase 1 do plano de otimização: espelhamento Olist→Supabase (contatos, vendedores, ordens de compra) — 2026-11-27
+Primeira fase de `docs/plano-otimizacao-arquitetura.md`: em vez de bater na Olist ao vivo a cada
+busca/listagem, três entidades de baixo risco e alto impacto (e pré-requisito direto de uma
+futura força de vendas própria — ver §2.1 do plano) passam a ser espelhadas no Supabase, com a
+Olist seguindo como única fonte de ESCRITA, nunca de leitura recorrente.
+
+- **`olist_contatos`** (`api/contatos.js`) — espelho do cadastro de contatos (clientes/
+  fornecedores). `sincronizarContatos(empresa)` pagina `contatos.pesquisa.php` (V2, `situacao=A`)
+  inteiro — full refresh, não incremental (a V2 não expõe um filtro de "atualizado desde"), upsert
+  por `(id, empresa)`. O volume (8,6 mil Rampa / 1,2 mil TF) cabe dentro do `maxDuration` de 300s
+  configurado pra `api/contatos.js`. A listagem/busca da aba Clientes (`GET /api/contatos` sem
+  `id`) **não bate mais na Olist** — lê `olist_contatos` via PostgREST (`ilike` com `*termo*` pra
+  nome/fantasia, `cpf_cnpj_limpo` pra CNPJ). O detalhe de um contato (`?id=`, usado no modal pra
+  mostrar o limite de crédito atual) **continua ao vivo** de propósito — esse valor precisa estar
+  fresco no momento da decisão, nunca espelhado.
+- **`olist_vendedores`** — espelho do cadastro de vendedores (`GET /public-api/v3/vendedores`,
+  cabe numa página só — 7 vendedores em cada empresa).
+- **`olist_ordens_compra`** (`api/estoque.js`) — espelho de TODAS as ordens de compra (qualquer
+  situação, sem filtro), itens embutidos em `itens` (jsonb) — 88 ordens na Rampa e 72 na TF
+  (2026-11-27), cabem numa página só (`limit=100`), sem checkpoint. Alimenta dois lugares que
+  antes batiam na Olist ao vivo cada um: `buscarComprasPendentesLocal` em `api/estoque.js` (soma
+  quantidade pendente por produto nas ordens `situacao in (0,3)`, pro relatório de Estoque) e
+  `buscarOrdensCompraAtendidasDoMes`/`buscarOrdemPorNumero` em `api/financeiro.js` (CMV Paralelo —
+  custo de compra do mês e vínculo CTe↔OC).
+- **Sync**: `?acao=sync-diario` em `api/contatos.js` (contatos + vendedores) e
+  `?acao=sync-ordens-compra` em `api/estoque.js` — ambos seguem o padrão já estabelecido no
+  projeto (checagem de `x-vercel-cron-schedule` ANTES de qualquer curto-circuito por método, ver
+  "Falha silenciosa do cron diário" acima) e gravam tentativa/erro/conclusão em
+  `olist_sync_status` (`empresa`+`entidade`, mesmo desenho de `estoque_sync_status`). Crons em
+  `vercel.json`: contatos 05:30/05:45 UTC (rampa/tf), ordens de compra 06:55/07:00 UTC — antes do
+  financeiro (07:40/08:00), que é quem lê o espelho de ordens de compra.
+- **Testado ao vivo via `vercel dev`**: sync de contatos+vendedores rodado pras duas empresas
+  (8571 contatos + 7 vendedores Rampa, 1175 + 7 TF, zero erro); busca por nome/fantasia e por CNPJ
+  completo confirmadas contra o espelho; sync de ordens de compra rodado pras duas empresas (88
+  Rampa, 72 TF — bate com o total real já medido via inspeção direta da API); relatório de Estoque
+  confirmado mostrando `emCompra` correto a partir do espelho; CMV Paralelo (`estoque-movimentos-
+  sync`) confirmado funcionando com `buscarOrdensCompraAtendidasDoMes` lendo do espelho.
+- **Fases 2-5 do plano** (contas a pagar/receber, notas fiscais, webhooks, estoque com TTL cache,
+  caixa/extrato bancário) ficam pra depois — ver `docs/plano-otimizacao-arquitetura.md`.
+
 ---
 
 ## Módulo Financeiro (DRE) (`api/financeiro.js` — DRE/CRUD e `?acao=sync-diario` no mesmo arquivo)
@@ -2118,6 +2158,65 @@ de categoria de destino do intercompany (2026-11-24).
   `categoria_id=361455318` corretos, apareceu na tabela com o rótulo certo, reabriu pra edição com
   a categoria pré-selecionada — removido depois (era só teste).
 
+### CMV (grupo 4.01) passa a descontar devolução de venda — renomeado "Custo da Mercadoria Vendida (CMV)" (2026-11-27)
+Pedido do Rafael: devolução de venda (nota de entrada, tipoNota=E) nunca tinha sido descontada do
+CMV real do DRE desde que ele foi criado (2026-11-21) — só a receita (1.01.04) descontava. O grupo
+4.01 (antes "Estoques", com categorias antigas da Tiny "Compras de mercadoria"/"(-) Devoluções de
+compras de mercadoria" nunca usadas desde que o CMV passou a vir de nota×custo) foi renomeado pra
+**"Custo da Mercadoria Vendida (CMV)"**, com 2 subgrupos sintéticos (`resolverLeaf`, nunca mais lê
+categoria real da Tiny pra esse grupo): **Vendas** (`titulo_tipo='cmv'`, igual antes) e
+**Devoluções** (`titulo_tipo='cmv_devolucao'`, NOVO, valor sempre negativo) — a soma dos dois é o
+CMV final. `financeiro_mensal_titulo_tipo_check` ganhou `'cmv_devolucao'` (migration aplicada).
+
+- **Exigência explícita do Rafael**: "as vendas/devoluções/produtos que constam no CMV deve bater
+  com o que consta nas receitas" — por isso a fila de notas do CMV deixou de vir de uma listagem
+  própria contra a Olist (`listarNotasFiscaisV2(tokenV2,"S",...)`, que trazia qualquer nota de
+  saída do período — **incluindo devolução de COMPRA por engano** (também tipoNota=S) **e nunca
+  olhando devolução de VENDA** (tipoNota=E, por isso nunca descontava) — e passou a vir da MESMA
+  fonte já auditada que alimenta a receita: `relatorio_cache` (`tipo='produto'` = mesma base de
+  1.01.01, `tipo='devolucao'` = mesma base de 1.01.04). Puro Supabase, sem chamada à Olist nessa
+  etapa. **Troca de fonte limpa o que a fonte antiga tinha gravado**: a cada período reprocessado,
+  um `DELETE` em `financeiro_mensal` (`titulo_tipo in (cmv,cmv_devolucao)`) roda antes de
+  reenfileirar — mesmo cuidado de sempre ("upsert nunca apaga").
+- **Validado ao vivo, parità exata com a receita** (Rampa, via `vercel dev` local): depois de um
+  ciclo completo (forçado do zero, `em_andamento=false`), outubro e novembro batem 157/157 e
+  138/138 — toda nota de `nf_produto` (receita) tem exatamente uma linha `cmv` correspondente, e
+  vice-versa, nos dois sentidos. Devolução gravada corretamente negativa (R$-1.879,38 out,
+  R$-184,50 nov — o primeiro valor é exatamente a estimativa feita na investigação do gap do CMV
+  Paralelo, ver "CMV Paralelo" acima). Tela confirmada: "4.01 Custo da Mercadoria Vendida (CMV)"
+  expande em "Vendas" (R$358.163,21) e "Devoluções" (-R$1.879,38), somando R$356.283,83.
+
+#### Bug achado no mesmo teste: `upsertMensal` nunca checava status HTTP → lote inteiro podia falhar em silêncio, sem erro, sem retentativa (corrigido, 2026-11-27)
+Rodando o ciclo completo pra validar a parità acima, 27 notas (10 de outubro, 17 de novembro —
+R$73.682,24 em valor de venda) que tinham `nf_produto` (receita) gravado nunca apareceram como
+`cmv` — sem nenhuma linha de erro no log, sem nenhuma retentativa. Investigado a fundo: a consulta
+de notas (`listarRelatorioCache`) estava certa (reconfirmado rodando a mesma query isolada — as 27
+notas vêm normalmente), e o processamento das notas individualmente também (nenhum erro de rede
+registrado). A causa real: `upsertMensal` (função que grava QUALQUER linha em `financeiro_mensal`
+— usada pelo CMV, pela receita por NF e por `salvarLote()` do loop de contas a pagar) fazia o POST
+pro Supabase e **nunca checava `r.status`** — mesmo padrão de "escrita que nunca falha visivelmente
+porque ninguém checou a resposta" já documentado várias vezes neste arquivo (ver "Erros conhecidos"
+nº 7, 10, 11), só que nesta função específica, usada por TODO o módulo financeiro, nunca tinha sido
+corrigido.
+- **Corrigido**: `upsertMensal` agora lança erro se `r.status >= 300`. Efeito: uma falha de
+  gravação agora propaga pro `catch` que já existe em `executarSyncDiario` (grava `ultimo_erro`,
+  loga "erro fatal") **sem** ter avançado `status.pendentes` pra aquele checkpoint — então o item
+  continua na fila e é reprocessado automaticamente na próxima chamada, em vez de desaparecer pra
+  sempre sem deixar rastro. Isso vale pra qualquer escrita por `upsertMensal`, não só CMV.
+- **As 27 notas órfãs foram reprocessadas manualmente** (script isolado, reaproveitando a mesma
+  lógica de `calcularCmvNota`/custo congelado — nenhuma mudou de mês, já estavam dentro da janela
+  de 2 meses): todas as 27 gravadas com sucesso, parità final 157/157 (out) e 138/138 (nov)
+  confirmada depois.
+- **Causa raiz do próprio upsert ter falhado nessas 27 nunca foi identificada** (não havia nada de
+  especial nessas notas — nem duplicidade de chave, nem dado fora do padrão) — mais provável é
+  alguma instabilidade transitória do lado do Supabase durante um teste que fez centenas de
+  chamadas em sequência, mas sem o `r.status` sendo checado antes, não havia como saber.
+- **Lição**: `upsertMensal` é usada em pelo menos 3 fluxos diferentes do módulo financeiro (CMV,
+  receita por NF, contas a pagar) — um bug nela afeta todos ao mesmo tempo, silenciosamente. Função
+  compartilhada de escrita merece a MESMA disciplina de checar status que já existe nas funções de
+  leitura paginada (`buscarPaginaComRetentativa`) — não dá pra assumir que só porque é "só gravar
+  no nosso próprio banco" (em vez de bater na Olist) a escrita não precisa da mesma checagem.
+
 ---
 
 ## RLS (Row Level Security) nas 16 tabelas do projeto — ligado (2026-11-24)
@@ -2170,7 +2269,7 @@ era exposição teórica.
 | `estoque_sync_status` | `empresa` (uma linha por empresa) | Progresso/estado da rotina diária de estoque (lista de pendentes, saltos, última conclusão, última tentativa e último erro — ver "Falha silenciosa do cron diário") |
 | `financeiro_plano_contas` | `codigo_grupo` | Mapeamento grupo→linha do DRE + regime (competência/caixa/manual) + fonte Tiny — seed manual, sem coluna `empresa` (compartilhado) |
 | `financeiro_categorias` | `categoria_id` + `empresa` | Cache de `GET /categorias-receita-despesa`, com `codigo_grupo` extraído e flag `forca_manual` |
-| `financeiro_mensal` | `empresa` + `titulo_tipo` + `titulo_id` | Uma linha por título/NF já classificado (não pré-somado — ver "Módulo Financeiro (DRE)"). `titulo_tipo`: `pagar` (título — receita nunca mais usa esse caminho, nenhuma empresa, desde 2026-11-24), `cmv`/`nf_produto`/`nf_servico`/`devolucao` (direto da NF, `titulo_id=id_olist`), `ajuste_conciliacao` (legado, não mais gravado). Colunas `intercompany` (bool, default `false` — só vale pro caso automático de receita/CMV; pra `titulo_tipo=pagar` não é mais lido, ver `financeiro_intercompany_alocacoes`) e `descricao` (texto) — ver "Intercompany Rampa↔TF" |
+| `financeiro_mensal` | `empresa` + `titulo_tipo` + `titulo_id` | Uma linha por título/NF já classificado (não pré-somado — ver "Módulo Financeiro (DRE)"). `titulo_tipo`: `pagar` (título — receita nunca mais usa esse caminho, nenhuma empresa, desde 2026-11-24), `cmv`/`cmv_devolucao`/`nf_produto`/`nf_servico`/`devolucao` (direto da NF, `titulo_id=id_olist` — `cmv_devolucao` sempre negativo, ver "CMV (grupo 4.01)... (2026-11-27)"), `ajuste_conciliacao` (legado, não mais gravado). Colunas `intercompany` (bool, default `false` — só vale pro caso automático de receita/CMV; pra `titulo_tipo=pagar` não é mais lido, ver `financeiro_intercompany_alocacoes`) e `descricao` (texto) — ver "Intercompany Rampa↔TF" |
 | `financeiro_intercompany_alocacoes` | `empresa_origem` + `titulo_tipo` + `titulo_id` | Alocação manual de despesa intercompany (valor parcial + categoria de destino, nível 3 via `leaf_destino` — `codigo_grupo_destino` é derivado dele) — ver "Alocação intercompany manual" e "Categoria de destino do intercompany agora é do nível 3" |
 | `financeiro_lancamentos_manuais` | `id` | Lançamentos que nunca vêm da Olist (provisões, ajustes) — `codigo_grupo` + `subitem` livre opcional |
 | `financeiro_sync_status` | `empresa` (uma linha por empresa) | Progresso/estado da rotina diária financeira, mesmo padrão de `estoque_sync_status` |
@@ -2178,6 +2277,10 @@ era exposição teórica.
 | `financeiro_titulos_revisados` | `empresa` + `titulo_id` | Checkpoint de "já avaliado" do sync de Impostos — todo título revisado, imposto ou não (nunca o catálogo de impostos, que só recebe uma parte) — ver "Checkpoint por frescor acima estava incompleto" |
 | `estoque_saldo_mensal` | `empresa` + `ano` + `mes` + `produto_id` | Saldo de FECHAMENTO de cada mês, importado manualmente do relatório "Saldos em Estoque" exportado da Tiny (sem endpoint de saldo histórico na API) — ver "CMV paralelo" |
 | `estoque_movimentos_mensal` | `empresa` + `tipo` + `origem_id` + `produto_id` | Compras (via OC) e vendas (via nota) do mês, por produto — alimenta o relatório de reconciliação do "CMV paralelo", nunca o DRE |
+| `olist_contatos` | `id` + `empresa` | Espelho do cadastro de contatos (clientes/fornecedores) da Olist — ver "Fase 1: espelhamento Olist→Supabase" |
+| `olist_vendedores` | `id` + `empresa` | Espelho do cadastro de vendedores da Olist |
+| `olist_ordens_compra` | `id` + `empresa` | Espelho de TODAS as ordens de compra (qualquer situação), itens embutidos em `itens` (jsonb) |
+| `olist_sync_status` | `empresa` + `entidade` | Progresso/estado dos syncs de espelho (contatos, vendedores, ordens_compra) — mesmo padrão de `estoque_sync_status`/`financeiro_sync_status` |
 
 - CNPJ é a chave primária preferida (mais estável que IDs internos da Olist)
 - CNPJ sempre armazenado limpo (sem `.`, `/`, `-`)
@@ -2259,6 +2362,12 @@ era exposição teórica.
     outro jeito) a mesma proteção contra reinício indevido que o fix de "Catálogo grande não
     termina em 1 chamada" tinha implementado. Um campo com dono único nunca deve viajar dentro do
     payload de uma função que lê-e-regrava o resto do estado
+14. **Função de escrita compartilhada (`upsertMensal`) sem checar status HTTP** → ver "Bug achado
+    no mesmo teste: upsertMensal..." no Módulo Financeiro. Usada por CMV, receita por NF e contas a
+    pagar ao mesmo tempo — uma falha silenciosa nela (sem log, sem retentativa) perdia dado em
+    qualquer um dos três fluxos sem deixar rastro. Mesma categoria do erro 7/10/11, só que numa
+    função de ESCRITA no próprio Supabase, não de leitura da Olist — "é só gravar no nosso banco"
+    não dispensa checar a resposta
 
 ---
 

@@ -73,6 +73,8 @@ Todas as 22 tabelas deste app têm **RLS ligado e sem nenhuma policy** (deny-all
 |---|---|---|---|
 | `analises_credito` | `id` (serial) | `cliente_id`, `data_analise`, `anotacoes`, `ultimo_usuario`, `empresa` | 7.971 linhas. Chave lógica é `cliente_id` (CNPJ/CPF limpo) + `empresa`, não `id`. |
 | `usuarios` | `id` (serial) | `login` (unique), `senha` (texto puro, sem hash), `perfil` (admin/analista/visualizador), `ativo`, `empresas` (jsonb) | 4 linhas. Login/senha em texto puro é uma decisão aceita, não um descuido pendente. |
+| `olist_contatos` | `(id, empresa)` | `codigo`, `nome`, `fantasia`, `tipo_pessoa`, `cpf_cnpj`, `cpf_cnpj_limpo`, `endereco/numero/complemento/bairro/cep/cidade/uf`, `email`, `fone`, `id_vendedor`, `nome_vendedor`, `situacao`, `data_criacao_olist` | ~9.7k linhas (8.571 Rampa + 1.175 TF, 2026-11-27). Espelho full-refresh do cadastro (Fase 1 de `plano-otimizacao-arquitetura.md`) — a busca/listagem da aba Clientes lê daqui, nunca mais da Olist ao vivo; o detalhe (`?id=`, limite de crédito) continua ao vivo de propósito. |
+| `olist_vendedores` | `(id, empresa)` | `nome`, `situacao` | 14 linhas (7 Rampa + 7 TF). |
 
 ### 3.2 Estoque
 
@@ -83,6 +85,8 @@ Todas as 22 tabelas deste app têm **RLS ligado e sem nenhuma policy** (deny-all
 | `estoque_saldo_mensal` | `(empresa, ano, mes, produto_id)` | `quantidade`, `sku` | 2.769 linhas. Importado manualmente do `.xls` "Saldos em Estoque" da Tiny — não há endpoint de API pra isso. |
 | `estoque_movimentos_mensal` | `id` (identity) | `empresa, ano, mes, produto_id, tipo` (compra/venda/devolucao_compra/devolucao_venda), `origem_id`, `quantidade`, `custo_unitario`, `custo_total`, `data`, `data_prevista`, `divergente_data` | 1.211 linhas. Alimenta só o CMV Paralelo, nunca o DRE. |
 | `estoque_fretes_ctes` | `id` (identity) | `empresa, nota_id` (unique implícito), `valor_frete`, `numero_pedido_detectado`, `ordem_id`, `vinculo_manual` | 7 linhas. CTe de frete vinculada manual ou automaticamente a uma OC. |
+| `olist_ordens_compra` | `(id, empresa)` | `numero`, `data`, `data_prevista`, `situacao`, `desconto`, `frete`, `total_produtos`, `total_pedido_compra`, `contato_id/nome`, `categoria_id/nome`, `itens` (jsonb) | 160 linhas (88 Rampa + 72 TF, 2026-11-27). Espelho de TODAS as ordens de compra, qualquer situação — alimenta `buscarComprasPendentesLocal` (relatório de Estoque) e `buscarOrdensCompraAtendidasDoMes`/`buscarOrdemPorNumero` (CMV Paralelo, `api/financeiro.js`), ambos antes ao vivo. Fase 1 de `plano-otimizacao-arquitetura.md`. |
+| `olist_sync_status` | `(empresa, entidade)` | `em_andamento`, `ultima_tentativa_em`, `ultimo_erro`, `concluido_em`, `total_sincronizado` | Checkpoint dos syncs de espelho (`contatos`, `vendedores`, `ordens_compra`) — mesmo desenho de `estoque_sync_status`/`financeiro_sync_status`. |
 
 ### 3.3 Financeiro (DRE)
 
@@ -133,11 +137,13 @@ técnica aceita, nunca extraído pra um helper comum (o projeto só tem 4 arquiv
 | Arquivo | Método/`?acao=` | Função | Fala com a Olist? |
 |---|---|---|---|
 | `contatos.js` | `GET ?login=&senha=` | Login — checa `usuarios`, cruza com `empresas` do usuário | Não |
-| | `GET` sem `id` | Busca/pesquisa de contatos (paginada) | V2 |
+| | `GET` sem `id` | Busca/pesquisa de contatos (paginada) — **lê o espelho `olist_contatos`, nunca mais a Olist ao vivo** (Fase 1, 2026-11-27) | Não |
 | | `GET ?id=` | Detalhe de um contato (limite de crédito ao vivo) | V2 |
+| | `GET`/`POST`/cron `?acao=sync-diario` | Sync diário do espelho `olist_contatos`+`olist_vendedores` (full refresh) | V2 (contatos) + V3 (vendedores) |
 | `salvar.js` | `POST` | Salva uma análise de crédito: atualiza limite na Olist V3 + upsert em `analises_credito` | V3 (escrita) |
 | `importar.js` | `POST` | Versão em lote de `salvar.js`, por CNPJ, para importação de planilha | V2 (busca) + V3 (escrita) |
-| `estoque.js` | `GET ?acao=relatorio` | Relatório de estoque: catálogo (Supabase) + saldo (V3, paginado) + compras pendentes (V3) | V3 |
+| `estoque.js` | `GET ?acao=relatorio` | Relatório de estoque: catálogo (Supabase) + saldo (V3, paginado) + compras pendentes (**espelho `olist_ordens_compra`, desde 2026-11-27**) | V3 (só saldo) |
+| | `GET`/cron `?acao=sync-ordens-compra` | Sync diário do espelho `olist_ordens_compra` (full refresh, qualquer situação) | V3 |
 | `estoque-sync-diario.js` | `GET` sem cron header | Status-only (não processa) | Não |
 | | `GET`/`POST` com `x-vercel-cron-schedule` OU `POST` manual | Roda/retoma o sync diário de catálogo (classificação V2 produto a produto) | V2 |
 | `financeiro.js` | `GET ?acao=dre` | Monta o DRE completo (ver `montarDRE`) | Não (só lê Supabase) |
@@ -197,26 +203,33 @@ Todos os horários abaixo são UTC (BRT = UTC−3).
 
 | Horário UTC | Rota | O que faz |
 |---|---|---|
+| 05:30 | `/api/contatos?acao=sync-diario` | Sync de espelho contatos+vendedores — Rampa |
+| 05:45 | `/api/contatos?acao=sync-diario&empresa=tf` | Idem — TF |
 | 06:00 | `/api/ping` | Renova token OAuth V3 — Rampa |
 | 06:05 | `/api/ping?empresa=tf` | Idem — TF |
 | 06:00 | `/api/relatorios?acao=sync-diario` | Sync de Relatórios — Rampa |
 | 06:10 | `/api/relatorios?acao=sync-diario&empresa=tf` | Idem — TF |
 | 06:30 | `/api/estoque-sync-diario` | Sync de catálogo de Estoque — Rampa |
 | 06:50 | `/api/estoque-sync-diario?empresa=tf` | Idem — TF |
+| 06:55 | `/api/estoque?acao=sync-ordens-compra` | Sync de espelho ordens de compra — Rampa |
+| 07:00 | `/api/estoque?acao=sync-ordens-compra&empresa=tf` | Idem — TF |
 | 07:40 | `/api/financeiro?acao=sync-diario` | Sync financeiro (contas+CMV+receita) — Rampa |
 | 08:00 | `/api/financeiro?acao=sync-diario&empresa=tf` | Idem — TF |
 | 08:20 | `/api/financeiro?acao=impostos-sync` | Sync de catalogação de Impostos — Rampa |
 | 08:40 | `/api/financeiro?acao=impostos-sync&empresa=tf` | Idem — TF |
 
-Ordem deliberada (Relatórios → Estoque → Financeiro → Impostos, Rampa sempre antes de TF):
-custo do produto usado no CMV fica fresco no mesmo dia; e, como Rampa/TF usam tokens Olist
-**separados**, não há concorrência de rate-limit entre empresas — só dentro da mesma conta.
+Ordem deliberada (Contatos → Relatórios → Estoque (+ordens de compra) → Financeiro → Impostos,
+Rampa sempre antes de TF): os espelhos (contatos/vendedores/ordens de compra) ficam frescos antes
+de quem os lê (financeiro lê ordens de compra); custo do produto usado no CMV fica fresco no
+mesmo dia; e, como Rampa/TF usam tokens Olist **separados**, não há concorrência de rate-limit
+entre empresas — só dentro da mesma conta.
 
 `maxDuration`/`memory` por função (`vercel.json`):
 
 | Função | memory | maxDuration |
 |---|---|---|
-| `api/salvar.js`, `api/contatos.js` | 256 | padrão (10s) |
+| `api/salvar.js` | 256 | padrão (10s) |
+| `api/contatos.js` | 256 | 300s (sync de ~8,6k contatos Rampa) |
 | `api/estoque.js` | 256 | 60s |
 | `api/relatorios.js` | 256 | 60s |
 | `api/estoque-sync-diario.js` | 256 | 300s |

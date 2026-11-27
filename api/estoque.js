@@ -17,6 +17,7 @@ const { getAccessToken } = require("./_lib/olist-auth");
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_KEY;
+const supabaseHeaders = { apikey: SUPABASE_KEY, Authorization: "Bearer " + SUPABASE_KEY, "Content-Type": "application/json" };
 
 function httpsRequest(method, hostname, path, body, headers) {
   return new Promise((resolve, reject) => {
@@ -31,6 +32,7 @@ function httpsRequest(method, hostname, path, body, headers) {
 }
 
 function parseJSON(text) { try { return JSON.parse(text); } catch { return {}; } }
+function supaHost() { return SUPABASE_URL.replace("https://", ""); }
 
 async function buscarCatalogoElegivel(empresa, incluirInativos) {
   const supaHost = SUPABASE_URL.replace("https://", "");
@@ -88,45 +90,93 @@ async function buscarEstoqueTodos(accessToken) {
 }
 
 // Soma a quantidade pendente por produto nas ordens de compra em aberto (0)
-// e em andamento (3). A listagem já traz os itens embutidos; só busca o
-// detalhe de uma ordem específica se, excepcionalmente, vier sem itens.
-async function buscarComprasPendentes(accessToken) {
+// e em andamento (3) — lendo do espelho local `olist_ordens_compra` (ver
+// sincronizarOrdensCompra abaixo) em vez de bater na Olist a cada abertura
+// da aba Estoque (Fase 1 de docs/plano-otimizacao-arquitetura.md).
+async function buscarComprasPendentesLocal(empresa) {
+  const r = await httpsRequest("GET", supaHost(),
+    `/rest/v1/olist_ordens_compra?empresa=eq.${empresa}&situacao=in.(0,3)&select=itens`,
+    null, supabaseHeaders);
+  if (r.status >= 300) throw new Error(`olist_ordens_compra: HTTP ${r.status} - ${r.text.slice(0, 300)}`);
+  const ordens = parseJSON(r.text) || [];
   const mapa = {};
-  const limit = 100;
-  for (const situacao of ["0", "3"]) {
-    let offset = 0;
-    while (true) {
-      const r = await httpsRequest("GET", "api.tiny.com.br",
-        `/public-api/v3/ordem-compra?situacao=${situacao}&limit=${limit}&offset=${offset}`,
-        null, { Authorization: "Bearer " + accessToken });
-      const data = parseJSON(r.text);
-      if (r.status !== 200 || !Array.isArray(data.itens)) {
-        throw new Error(`Falha ao buscar ordens de compra na Olist (situacao ${situacao}, offset ${offset}, status ${r.status}): ${r.text.slice(0, 300)}`);
-      }
-      const ordens = data.itens;
-      for (const ordem of ordens) {
-        let itensOrdem = ordem.itens;
-        if (!itensOrdem) {
-          console.log(`[estoque] ordem ${ordem.id} veio sem itens na listagem, buscando detalhe`);
-          const rd = await httpsRequest("GET", "api.tiny.com.br",
-            `/public-api/v3/ordem-compra/${ordem.id}`, null, { Authorization: "Bearer " + accessToken });
-          itensOrdem = parseJSON(rd.text).itens || [];
-        }
-        for (const item of itensOrdem) {
-          const idProd = item.produto?.id;
-          if (!idProd) continue;
-          mapa[idProd] = (mapa[idProd] || 0) + (Number(item.quantidade) || 0);
-        }
-      }
-      const total = data.paginacao?.total ?? ordens.length;
-      offset += limit;
-      if (ordens.length < limit || offset >= total) break;
+  for (const ordem of ordens) {
+    for (const item of ordem.itens || []) {
+      const idProd = item.produto?.id;
+      if (!idProd) continue;
+      mapa[idProd] = (mapa[idProd] || 0) + (Number(item.quantidade) || 0);
     }
   }
   return mapa;
 }
 
+// Espelha TODAS as ordens de compra (qualquer situação) — o volume é pequeno
+// o bastante (menos de 100 por empresa, medido em 2026-11-27) pra caber numa
+// página só, sem checkpoint. Alimenta tanto "compras pendentes" (acima) quanto
+// o CMV Paralelo em api/financeiro.js, que antes buscava isso ao vivo de novo.
+async function sincronizarOrdensCompra(empresa, accessToken) {
+  const linhas = [];
+  const limit = 100;
+  let offset = 0;
+  while (true) {
+    const r = await httpsRequest("GET", "api.tiny.com.br",
+      `/public-api/v3/ordem-compra?limit=${limit}&offset=${offset}`,
+      null, { Authorization: "Bearer " + accessToken });
+    const data = parseJSON(r.text);
+    if (r.status !== 200 || !Array.isArray(data.itens)) {
+      throw new Error(`ordem-compra (sync, offset=${offset}): HTTP ${r.status} - ${r.text.slice(0, 300)}`);
+    }
+    for (const ordem of data.itens) {
+      linhas.push({
+        id: ordem.id, empresa, numero: ordem.numero != null ? String(ordem.numero) : null,
+        data: ordem.data || null, data_prevista: ordem.dataPrevista || null, situacao: ordem.situacao != null ? String(ordem.situacao) : null,
+        desconto: Number(String(ordem.desconto || "0").replace(",", ".")) || 0, frete: Number(ordem.frete) || 0,
+        total_produtos: Number(ordem.totalProdutos) || null, total_pedido_compra: Number(ordem.totalPedidoCompra) || null,
+        contato_id: ordem.contato?.id || null, contato_nome: ordem.contato?.nome || null,
+        categoria_id: ordem.categoria?.id || null, categoria_nome: ordem.categoria?.nome || null,
+        itens: ordem.itens || [], atualizado_em: new Date().toISOString(),
+      });
+    }
+    const total = data.paginacao?.total ?? data.itens.length;
+    offset += limit;
+    if (data.itens.length < limit || offset >= total) break;
+  }
+  if (linhas.length) {
+    const payload = JSON.stringify(linhas);
+    const ru = await httpsRequest("POST", supaHost(), "/rest/v1/olist_ordens_compra?on_conflict=id,empresa", payload,
+      { ...supabaseHeaders, "Content-Length": Buffer.byteLength(payload), Prefer: "resolution=merge-duplicates,return=minimal" });
+    if (ru.status >= 300) throw new Error(`upsert olist_ordens_compra: HTTP ${ru.status} - ${ru.text.slice(0, 500)}`);
+  }
+  return linhas.length;
+}
+
+async function marcarSyncOrdensCompra(empresa, erro, totalSincronizado) {
+  const payload = JSON.stringify({
+    empresa, entidade: "ordens_compra", ultima_tentativa_em: new Date().toISOString(),
+    ultimo_erro: erro || null, ...(erro ? {} : { concluido_em: new Date().toISOString(), total_sincronizado: totalSincronizado }),
+  });
+  await httpsRequest("POST", supaHost(), "/rest/v1/olist_sync_status?on_conflict=empresa,entidade", payload,
+    { ...supabaseHeaders, "Content-Length": Buffer.byteLength(payload), Prefer: "resolution=merge-duplicates,return=minimal" });
+}
+
 module.exports = async (req, res) => {
+  // Cron da Olist dispara sempre via GET com esse header — checado ANTES de
+  // qualquer outro tratamento de método (mesmo padrão corrigido em 2026-11-20
+  // pro estoque-sync-diario/financeiro, ver CLAUDE.md "Falha silenciosa do
+  // cron diário").
+  const empresaCron = String(req.query.empresa || "rampa").toLowerCase();
+  if (req.headers["x-vercel-cron-schedule"] || req.query.acao === "sync-ordens-compra") {
+    try {
+      const accessToken = await getAccessToken(empresaCron);
+      const total = await sincronizarOrdensCompra(empresaCron, accessToken);
+      await marcarSyncOrdensCompra(empresaCron, null, total);
+      return res.status(200).json({ ok: true, empresa: empresaCron, total });
+    } catch (e) {
+      await marcarSyncOrdensCompra(empresaCron, e.message, null);
+      return res.status(500).json({ ok: false, erro: e.message });
+    }
+  }
+
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type");
@@ -146,7 +196,7 @@ module.exports = async (req, res) => {
       const accessToken = await getAccessToken(empresa);
       const [estoqueMap, comprasMap] = await Promise.all([
         buscarEstoqueTodos(accessToken),
-        buscarComprasPendentes(accessToken),
+        buscarComprasPendentesLocal(empresa),
       ]);
 
       const relatorio = catalogo.map(p => {

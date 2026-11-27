@@ -1,6 +1,14 @@
-// v4
+// v5 — a busca/listagem (GET sem id) agora lê do espelho local `olist_contatos`
+// em vez de bater na Olist V2 a cada busca (ver docs/plano-otimizacao-arquitetura.md,
+// Fase 1). O detalhe (GET com id, usado pra abrir o cliente e ver o limite de
+// crédito) continua ao vivo de propósito — é o dado mais sensível do app e
+// pode mudar fora daqui. `?acao=sync-diario` (cron) mantém `olist_contatos` e
+// `olist_vendedores` atualizados.
 const https = require("https");
 const { getConfigEmpresa } = require("./_lib/empresas");
+const { getAccessToken } = require("./_lib/olist-auth");
+
+const PACE_MS = 2000; // mesmo ritmo conservador (~30/min) usado no resto do projeto
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_KEY;
@@ -54,10 +62,126 @@ function limparDoc(doc) {
   return String(doc || "").replace(/[.\-\/]/g, "");
 }
 
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+function supaHost() { return SUPABASE_URL.replace("https://", ""); }
+
+// ── Sync diário (cron) — mantém olist_contatos e olist_vendedores atualizados ──
+//
+// contatos.pesquisa.php (V2) não tem filtro de "alterado desde" — a única
+// forma de saber o que mudou é relistar tudo. Isso é aceitável aqui porque o
+// catálogo de contatos ativos é pequeno o bastante (~8.600 na Rampa, ~1.200 na
+// TF, medido em 2026-11-27) pra uma relistagem completa caber numa única
+// chamada de função (maxDuration 300s, ritmo de 2s/página ⇒ ~3min pra Rampa).
+// Se o catálogo crescer muito, vale revisitar pra um checkpoint por página.
+async function sincronizarContatos(empresa) {
+  const { tokenV2 } = getConfigEmpresa(empresa);
+  let pagina = 1;
+  let total = 0;
+  while (true) {
+    const params = new URLSearchParams({ token: tokenV2, situacao: "A", pagina: String(pagina), formato: "JSON" });
+    const r = await post("api.tiny.com.br", "/api2/contatos.pesquisa.php", params.toString(), { "Content-Type": "application/x-www-form-urlencoded" });
+    const data = parseJSON(r.text);
+    const ret = data.retorno || {};
+    if (ret.status === "Erro") {
+      if (ret.codigo_erro === "6") break; // sem mais registros
+      throw new Error(ret.erros?.[0]?.erro || "Erro desconhecido na pesquisa de contatos");
+    }
+    const lista = (ret.contatos || []).map(c => c.contato);
+    if (!lista.length) break;
+
+    const linhas = lista.map(c => ({
+      id: Number(c.id), empresa,
+      codigo: c.codigo || null, nome: c.nome || null, fantasia: c.fantasia || null,
+      tipo_pessoa: c.tipo_pessoa || null, cpf_cnpj: c.cpf_cnpj || null, cpf_cnpj_limpo: limparDoc(c.cpf_cnpj) || null,
+      endereco: c.endereco || null, numero: c.numero || null, complemento: c.complemento || null,
+      bairro: c.bairro || null, cep: c.cep || null, cidade: c.cidade || null, uf: c.uf || null,
+      email: c.email || null, fone: c.fone || null,
+      id_vendedor: c.id_vendedor ? Number(c.id_vendedor) : null, nome_vendedor: c.nome_vendedor || null,
+      situacao: c.situacao || null, data_criacao_olist: c.data_criacao || null,
+      atualizado_em: new Date().toISOString(),
+    }));
+    await upsertContatos(linhas);
+    total += linhas.length;
+
+    const numeroPaginas = Number(ret.numero_paginas) || pagina;
+    if (pagina >= numeroPaginas) break;
+    pagina++;
+    await sleep(PACE_MS);
+  }
+  return total;
+}
+
+async function upsertContatos(linhas) {
+  const payload = JSON.stringify(linhas);
+  const r = await post(supaHost(), "/rest/v1/olist_contatos?on_conflict=id,empresa", payload,
+    { ...supabaseHeaders, "Content-Length": Buffer.byteLength(payload), Prefer: "resolution=merge-duplicates,return=minimal" });
+  if (r.status >= 300) throw new Error(`upsert olist_contatos: HTTP ${r.status} - ${r.text.slice(0, 500)}`);
+}
+
+async function sincronizarVendedores(empresa) {
+  const accessToken = await getAccessToken(empresa);
+  const r = await get("api.tiny.com.br", "/public-api/v3/vendedores?limit=100&offset=0", { Authorization: "Bearer " + accessToken });
+  const data = parseJSON(r.text);
+  if (r.status !== 200 || !Array.isArray(data.itens)) {
+    throw new Error(`vendedores: HTTP ${r.status} - ${r.text.slice(0, 300)}`);
+  }
+  const linhas = data.itens.map(v => ({
+    id: Number(v.id), empresa, nome: v.contato?.nome || null, situacao: v.situacao || null,
+    atualizado_em: new Date().toISOString(),
+  }));
+  if (linhas.length) {
+    const payload = JSON.stringify(linhas);
+    const ru = await post(supaHost(), "/rest/v1/olist_vendedores?on_conflict=id,empresa", payload,
+      { ...supabaseHeaders, "Content-Length": Buffer.byteLength(payload), Prefer: "resolution=merge-duplicates,return=minimal" });
+    if (ru.status >= 300) throw new Error(`upsert olist_vendedores: HTTP ${ru.status} - ${ru.text.slice(0, 500)}`);
+  }
+  return linhas.length;
+}
+
+async function marcarTentativaSync(empresa, entidade, erro) {
+  const payload = JSON.stringify({
+    empresa, entidade, ultima_tentativa_em: new Date().toISOString(), ultimo_erro: erro || null,
+  });
+  await post(supaHost(), "/rest/v1/olist_sync_status?on_conflict=empresa,entidade", payload,
+    { ...supabaseHeaders, "Content-Length": Buffer.byteLength(payload), Prefer: "resolution=merge-duplicates,return=minimal" });
+}
+
+async function marcarConcluidoSync(empresa, entidade, totalSincronizado) {
+  const payload = JSON.stringify({
+    empresa, entidade, concluido_em: new Date().toISOString(), total_sincronizado: totalSincronizado, ultimo_erro: null,
+  });
+  await post(supaHost(), "/rest/v1/olist_sync_status?on_conflict=empresa,entidade", payload,
+    { ...supabaseHeaders, "Content-Length": Buffer.byteLength(payload), Prefer: "resolution=merge-duplicates,return=minimal" });
+}
+
+async function executarSyncDiario(empresa) {
+  for (const [entidade, fn] of [["contatos", sincronizarContatos], ["vendedores", sincronizarVendedores]]) {
+    await marcarTentativaSync(empresa, entidade, null);
+    const total = await fn(empresa);
+    await marcarConcluidoSync(empresa, entidade, total);
+  }
+}
+
 module.exports = async (req, res) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+
+  // Checagem do cron ANTES de qualquer curto-circuito por método/acao — mesmo
+  // cuidado já documentado no CLAUDE.md ("Falha silenciosa do cron diário"):
+  // o cron da Vercel sempre chega como GET, marcado com este header.
+  const vercelCron = req.headers["x-vercel-cron-schedule"];
+  if (vercelCron || req.query.acao === "sync-diario") {
+    const empresa = String(req.query.empresa || "rampa").toLowerCase();
+    try {
+      await executarSyncDiario(empresa);
+      return res.status(200).json({ ok: true, empresa });
+    } catch (e) {
+      await marcarTentativaSync(empresa, "contatos", e.message).catch(() => {});
+      return res.status(500).json({ erro: e.message, empresa });
+    }
+  }
+
   if (req.method === "OPTIONS") return res.status(200).end();
 
   try {
@@ -68,53 +192,37 @@ module.exports = async (req, res) => {
       return res.status(200).json({ usuario });
     }
 
-    // ── GET lista ─────────────────────────────────────────────────────────
+    // ── GET lista — lê do espelho local (olist_contatos), não da Olist ──────
     if (req.method === "GET" && !req.query.id) {
       const empresa = String(req.query.empresa || "rampa").toLowerCase();
-      const { tokenV2 } = getConfigEmpresa(empresa);
-      const pagina = req.query.pagina || 1;
-      const pesquisa = req.query.pesquisa || " ";
+      const pagina = Number(req.query.pagina) || 1;
+      const pesquisa = String(req.query.pesquisa || "").trim();
+      const limit = 100;
+      const offset = (pagina - 1) * limit;
 
-      // Detecta se a busca é por CNPJ/CPF (só números)
       const somenteNumeros = pesquisa.replace(/[.\-\/\s]/g, "");
       const isCnpj = /^\d{11,14}$/.test(somenteNumeros);
 
-      const params = new URLSearchParams({
-        token: tokenV2,
-        situacao: "A",
-        pagina: String(pagina),
-        formato: "JSON",
-      });
-
+      let filtro = `empresa=eq.${empresa}`;
       if (isCnpj) {
-        params.append("cpf_cnpj", somenteNumeros);
-      } else {
-        params.append("pesquisa", pesquisa);
+        filtro += `&cpf_cnpj_limpo=ilike.*${somenteNumeros}*`;
+      } else if (pesquisa) {
+        const termo = pesquisa.replace(/[,()]/g, " ");
+        filtro += `&or=(nome.ilike.*${encodeURIComponent(termo)}*,fantasia.ilike.*${encodeURIComponent(termo)}*)`;
       }
 
-      const r = await post("api.tiny.com.br", "/api2/contatos.pesquisa.php", params.toString(), { "Content-Type": "application/x-www-form-urlencoded" });
-      const data = parseJSON(r.text);
-      if (data.retorno && data.retorno.status === "Erro") {
-        const codigoErro = data.retorno.codigo_erro;
-        // Código 6 = nenhum registro encontrado — não é erro, é lista vazia
-        if (codigoErro === "6" || (data.retorno.erros && data.retorno.erros[0].erro.includes("não retornou"))) {
-          return res.status(200).json({ itens: [], analises: {} });
-        }
-        throw new Error(data.retorno.erros[0].erro);
-      }
-
-      const lista = (data.retorno && data.retorno.contatos) ? data.retorno.contatos.map(c => c.contato) : [];
+      const r = await get(supaHost(),
+        `/rest/v1/olist_contatos?${filtro}&order=nome.asc&limit=${limit}&offset=${offset}`,
+        supabaseHeaders);
+      if (r.status >= 300) throw new Error(`olist_contatos: HTTP ${r.status} - ${r.text.slice(0, 300)}`);
+      const lista = parseJSON(r.text) || [];
 
       // Busca análises por CNPJ/CPF
-      const chaves = lista.map(c => limparDoc(c.cpf_cnpj)).filter(Boolean);
+      const chaves = lista.map(c => c.cpf_cnpj_limpo || String(c.id)).filter(Boolean);
       let analises = {};
 
       if (chaves.length > 0) {
-        const supaHost = SUPABASE_URL.replace("https://", "");
-        const ar = await get(supaHost, "/rest/v1/analises_credito?cliente_id=in.(" + chaves.join(",") + ")&empresa=eq." + empresa, {
-          apikey: SUPABASE_KEY,
-          Authorization: "Bearer " + SUPABASE_KEY,
-        });
+        const ar = await get(supaHost(), "/rest/v1/analises_credito?cliente_id=in.(" + chaves.join(",") + ")&empresa=eq." + empresa, supabaseHeaders);
         const ad = parseJSON(ar.text);
         if (Array.isArray(ad)) ad.forEach(a => { analises[a.cliente_id] = a; });
       }

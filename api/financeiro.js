@@ -808,8 +808,18 @@ async function syncCategorias(empresa, accessToken) {
 async function upsertMensal(empresa, linhas) {
   if (!linhas.length) return;
   const payload = JSON.stringify(linhas.map(l => ({ ...l, empresa, atualizado_em: new Date().toISOString() })));
-  await httpsRequest("POST", supaHost(), "/rest/v1/financeiro_mensal?on_conflict=empresa,titulo_tipo,titulo_id", payload,
+  const r = await httpsRequest("POST", supaHost(), "/rest/v1/financeiro_mensal?on_conflict=empresa,titulo_tipo,titulo_id", payload,
     { ...supaHeaders, "Content-Length": Buffer.byteLength(payload), Prefer: "resolution=merge-duplicates,return=minimal" });
+  // Sem essa checagem, um lote inteiro podia falhar no Supabase (ex: erro
+  // transitório, lote grande demais) sem nenhum log nem retentativa — o
+  // checkpoint seguinte nunca salva `status.pendentes` reduzido (porque essa
+  // função lança antes), então o item shiftado da fila é reprocessado na
+  // próxima chamada em vez de ficar perdido pra sempre. Achado ao vivo
+  // (2026-11-27): 10 notas de venda de outubro ficaram de fora do CMV novo
+  // sem erro nenhum — mesmo padrão de "upsert nunca checava status HTTP" já
+  // documentado várias vezes no projeto (ver CLAUDE.md), só que nesta função
+  // específica nunca tinha sido corrigido.
+  if (r.status >= 300) throw new Error(`upsertMensal: HTTP ${r.status} - ${r.text.slice(0, 300)}`);
 }
 
 // Remove um título que passou a ser excluído do DRE (ex: "apoio em vendas"
@@ -1529,42 +1539,33 @@ async function buscarFretesCtesPorOrdens(empresa, ordemIds) {
 }
 
 // Ordens de compra Atendido (situacao=1) cuja `data` cai no mês pedido —
-// decisão do Rafael (2026-11-25). A listagem não filtra por data (só por
-// situacao), então pagina tudo e filtra aqui. Custo de cada item = preço do
-// item + rateio de (FRETE da própria OC + frete de CTe vinculada − DESCONTO
-// da OC), proporcional ao valor do item — ver comentário no topo desta seção.
+// decisão do Rafael (2026-11-25). Lê do espelho local `olist_ordens_compra`
+// (api/estoque.js, Fase 1 de docs/plano-otimizacao-arquitetura.md) em vez de
+// paginar a Olist ao vivo a cada sync do financeiro — o espelho já cobre o
+// histórico inteiro (menos de 100 ordens por empresa, medido 2026-11-27).
+// Custo de cada item = preço do item + rateio de (FRETE da própria OC + frete
+// de CTe vinculada − DESCONTO da OC), proporcional ao valor do item — ver
+// comentário no topo desta seção.
 async function buscarOrdensCompraAtendidasDoMes(empresa, accessToken, ano, mes) {
   const alvo = formatarYYYYMM(ano, mes);
-  const ordensDoMes = [];
-  const limit = 100;
-  let offset = 0;
-  while (true) {
-    const r = await httpsRequest("GET", "api.tiny.com.br",
-      `/public-api/v3/ordem-compra?situacao=1&limit=${limit}&offset=${offset}`,
-      null, { Authorization: "Bearer " + accessToken });
-    const data = parseJSON(r.text);
-    if (r.status !== 200 || !Array.isArray(data.itens)) {
-      throw new Error(`ordem-compra (listagem offset=${offset}): HTTP ${r.status} - ${r.text.slice(0, 200)}`);
-    }
-    for (const ordem of data.itens) {
-      if (String(ordem.data || "").slice(0, 7) === alvo) ordensDoMes.push(ordem);
-    }
-    const total = data.paginacao?.total ?? data.itens.length;
-    offset += limit;
-    if (data.itens.length < limit || offset >= total) break;
-    await sleep(PACE_MS);
-  }
+  const r = await httpsRequest("GET", supaHost(),
+    `/rest/v1/olist_ordens_compra?empresa=eq.${empresa}&situacao=eq.1&select=id,data,data_prevista,desconto,frete,total_produtos,itens`,
+    null, supaHeaders);
+  if (r.status >= 300) throw new Error(`olist_ordens_compra (atendidas): HTTP ${r.status} - ${r.text.slice(0, 300)}`);
+  const todasAtendidas = parseJSON(r.text) || [];
+  const ordensDoMes = todasAtendidas.filter(o => String(o.data || "").slice(0, 7) === alvo);
 
   const fretesCteMap = await buscarFretesCtesPorOrdens(empresa, ordensDoMes.map(o => o.id));
   const linhas = [];
   for (const ordem of ordensDoMes) {
     const itensOrdem = ordem.itens || [];
-    const totalProdutos = Number(ordem.totalProdutos) || itensOrdem.reduce((s, it) => s + (Number(it.preco) || 0) * (Number(it.quantidade) || 0), 0);
+    const totalProdutos = Number(ordem.total_produtos) || itensOrdem.reduce((s, it) => s + (Number(it.preco) || 0) * (Number(it.quantidade) || 0), 0);
     const frete = (Number(ordem.frete) || 0) + (fretesCteMap.get(ordem.id) || 0);
-    // `desconto` vem como texto em formato BR ("16,7", "0,01") — sempre valor
-    // fixo em R$, nunca percentual (confirmado ao vivo, 2026-11-26).
-    const desconto = Number(String(ordem.desconto || "0").replace(",", ".")) || 0;
-    const divergenteData = !!ordem.dataPrevista && String(ordem.dataPrevista).slice(0, 7) !== alvo;
+    // `desconto` já vem como numero puro (parseado na sincronização do espelho,
+    // ver sincronizarOrdensCompra em api/estoque.js) — na Olist em si é texto em
+    // formato BR ("16,7"), sempre valor fixo em R$, nunca percentual.
+    const desconto = Number(ordem.desconto) || 0;
+    const divergenteData = !!ordem.data_prevista && String(ordem.data_prevista).slice(0, 7) !== alvo;
     // Uma mesma OC pode listar o mesmo produto em mais de uma linha (lotes/preços
     // diferentes) — agrega por produto ANTES de empilhar em `linhas`, porque o
     // upsert é por (empresa,tipo,origem_id,produto_id) e duas linhas com a mesma
@@ -1587,7 +1588,7 @@ async function buscarOrdensCompraAtendidasDoMes(empresa, accessToken, ano, mes) 
       linhas.push({
         ano, mes, produto_id: produtoId, tipo: "compra", origem_id: ordem.id,
         quantidade: acc.quantidade, custo_unitario: acc.custoTotal / acc.quantidade, custo_total: acc.custoTotal,
-        data: ordem.data || null, data_prevista: ordem.dataPrevista || null, divergente_data: divergenteData,
+        data: ordem.data || null, data_prevista: ordem.data_prevista || null, divergente_data: divergenteData,
       });
     }
   }
@@ -1611,18 +1612,18 @@ function ehCandidataCte(nf) {
   return Number(nf?.valor_produtos) === 0 && Number(nf?.valor_servicos) > 0;
 }
 
-// Lança erro em falha (rate-limit/instabilidade) em vez de devolver null —
-// mesmo padrão de "nunca tratar falha de API como lista vazia" já corrigido
-// várias vezes no projeto (ver CLAUDE.md "Erros conhecidos" nº 7).
-async function buscarOrdemPorNumero(accessToken, numero) {
-  const r = await httpsRequest("GET", "api.tiny.com.br",
-    `/public-api/v3/ordem-compra?numero=${encodeURIComponent(numero)}&limit=5`,
-    null, { Authorization: "Bearer " + accessToken });
-  const data = parseJSON(r.text);
-  if (r.status !== 200 || !Array.isArray(data.itens)) {
-    throw new Error(`ordem-compra (numero=${numero}): HTTP ${r.status} - ${r.text.slice(0, 200)}`);
-  }
-  return data.itens.find(o => String(o.numero) === String(numero)) || null;
+// Lê do espelho local `olist_ordens_compra` em vez de bater na Olist ao vivo
+// (Fase 1 de docs/plano-otimizacao-arquitetura.md) — lança erro em falha de
+// leitura no Supabase, nunca trata como "não encontrado" (mesmo padrão de
+// "nunca tratar falha de API como lista vazia" já corrigido várias vezes no
+// projeto, ver CLAUDE.md "Erros conhecidos" nº 7).
+async function buscarOrdemPorNumero(empresa, numero) {
+  const r = await httpsRequest("GET", supaHost(),
+    `/rest/v1/olist_ordens_compra?empresa=eq.${empresa}&numero=eq.${encodeURIComponent(String(numero))}&select=id,numero&limit=1`,
+    null, supaHeaders);
+  if (r.status >= 300) throw new Error(`olist_ordens_compra (numero=${numero}): HTTP ${r.status} - ${r.text.slice(0, 200)}`);
+  const linhas = parseJSON(r.text) || [];
+  return linhas[0] || null;
 }
 
 async function buscarCtesComVinculoManual(empresa) {
@@ -1662,7 +1663,7 @@ async function sincronizarCtesDoMes(empresa, accessToken, tokenV2, ano, mes) {
     if (numeroPedidoDetectado) {
       for (let tentativas = 0; ; tentativas++) {
         try {
-          const ordem = await buscarOrdemPorNumero(accessToken, numeroPedidoDetectado);
+          const ordem = await buscarOrdemPorNumero(empresa, numeroPedidoDetectado);
           if (ordem) { ordemId = ordem.id; ordemNumero = ordem.numero; }
           break;
         } catch (e) {
@@ -2430,8 +2431,7 @@ module.exports = async (req, res) => {
         return res.status(400).json({ erro: "empresa, nota_id e ordem_numero são obrigatórios" });
       }
       const empresaNorm = String(empresa).toLowerCase();
-      const accessToken = await getAccessToken(empresaNorm);
-      const ordem = await buscarOrdemPorNumero(accessToken, String(ordem_numero).trim());
+      const ordem = await buscarOrdemPorNumero(empresaNorm, String(ordem_numero).trim());
       if (!ordem) return res.status(404).json({ erro: `Nenhum pedido de compra com número ${ordem_numero}` });
       const payload = JSON.stringify({
         empresa: empresaNorm, ordem_id: ordem.id, ordem_numero: ordem.numero,
