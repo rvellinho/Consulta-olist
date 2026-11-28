@@ -18,6 +18,13 @@ Na mesma revisão, o Rafael confirmou uma direção concreta de expansão (seç�
 possível força de vendas própria, com e-commerce B2B, no lugar do Mercos — isso muda quais
 recursos da seção 2 eram "fora de escopo" e deixaram de ser.
 
+**Status (2026-11-27): Fase 1 implementada, testada ao vivo e commitada** (commit `cb8e378`,
+ainda não enviado ao GitHub). `olist_contatos`, `olist_vendedores` e `olist_ordens_compra`
+existem, com sync próprio, e os três pontos de leitura mais frequentes (busca de Clientes,
+relatório de Estoque, cálculo de compras do CMV Paralelo) foram religados pro espelho — ver
+seção 10 pro detalhe do que ficou de fora dela e seção 3/5 pro estado atualizado de cada
+tabela. As fases 2-5 continuam como proposta, não implementadas.
+
 ## 1. O diagnóstico, em uma frase
 
 O projeto já usa o padrão certo (espelhar dado da Olist no Supabase, sincronizar incremental)
@@ -107,21 +114,25 @@ quando a força de vendas for de fato desenhada.
 
 | Entidade | Espelhada no Supabase hoje? | Quando é consultada ao vivo | Frequência típica |
 |---|---|---|---|
-| **Contatos/clientes** (cadastro) | **Não** — só a nossa própria análise de crédito (`analises_credito`) | Toda busca na aba Clientes, toda busca de CNPJ na Importar/Relatórios | Alta — a cada busca digitada por um analista |
+| **Contatos/clientes** (cadastro) | **Sim, desde 2026-11-27** (`olist_contatos`) — busca/listagem da aba Clientes e Relatórios lê daqui | Só o detalhe do cliente (`?id=`, limite de crédito) e o lookup por CNPJ *dentro* do lote de `api/importar.js` (não foi rewired nesta fase) | Ainda alta pro caso do Importar; baixa pro resto |
 | **Limite de crédito** (do contato) | Não (nem deveria — ver seção 4) | Toda vez que um analista abre o modal de um cliente | Média — por clique, não por busca |
 | **Produtos (cadastro + elegibilidade)** | **Sim**, bem resolvido (`estoque_catalogo`) | Só no sync diário/manual | Baixa |
 | **Saldo em estoque** (quantidade) | **Não** | Toda vez que a aba Estoque é aberta (lote de até ~800 produtos, paginado) | Média-alta — por abertura de aba, não por produto |
-| **Ordens de compra pendentes** | **Não** | Toda vez que a aba Estoque é aberta, e de novo no sync do CMV Paralelo | Média-alta |
+| **Ordens de compra pendentes** | **Sim, desde 2026-11-27** (`olist_ordens_compra`, qualquer situação) | Só no sync próprio (full refresh, cabe numa chamada) | Baixa |
+| **Vendedores** (cadastro) | **Sim, desde 2026-11-27** (`olist_vendedores`) | Só no sync (junto com contatos) | Baixa |
 | **Contas a pagar/receber** | **Parcialmente** — só o resultado já classificado (`financeiro_mensal`), nunca o título cru | Sync diário (sempre revisita a janela de 2 meses, mais frescor de 5 dias) | Baixa (automatizada), mas cara por rodada (centenas de títulos) |
 | **Notas fiscais (cabeçalho)** | **Sim** (`relatorio_cache`) | Sync diário + coleta manual | Baixa |
-| **Notas fiscais (itens/CMV)** | **Não** — refeito 2-3x em lugares diferentes | Sync financeiro (CMV), sync do CMV Paralelo (compras/vendas) | Baixa, mas redundante |
+| **Notas fiscais (itens/CMV)** | **Não** — refeito 2-3x em lugares diferentes | Sync financeiro (CMV do DRE: 1 chamada V2 por nota, `buscarDetalheNotaVendaV2`/`calcularCmvNota`), sync do CMV Paralelo (compras/vendas, idem, item a item) | Baixa, mas redundante — **nota**: desde 2026-11-27 a *lista* de notas do CMV do DRE vem de `relatorio_cache` (mesma fonte da receita, elimina a listagem live), mas o *detalhe* de cada nota (itens, pra custo) ainda é uma chamada V2 ao vivo por nota — essa parte não mudou |
 | **Categorias financeiras** | **Sim**, bem resolvido (`financeiro_categorias`) | Sync diário | Baixa |
-| **Vendedores** (cadastro) | Não (só o nome, via texto livre) | Nunca isolado — vem embutido em notas/pedidos | — |
 | **Caixa/extrato bancário** | Não, e hoje nem é possível (403) | — | — |
 
-**O padrão que mais chama atenção**: contatos/clientes é a funcionalidade mais usada do app
-(é literalmente a aba padrão, a razão original do projeto existir) e é a única que **nunca**
-foi espelhada — toda busca de um analista, o dia inteiro, bate direto na Olist V2.
+**Atualizado após a Fase 1 (2026-11-27)**: dos 3 padrões de "espelho zero" que mais chamavam
+atenção nesta tabela — contatos/clientes (a funcionalidade mais usada do app), ordens de
+compra e vendedores — os três já foram resolvidos. O próximo padrão que mais chama atenção
+agora é **contas a pagar/receber crus** (só o resultado classificado existe, nunca o título
+em si) e **notas fiscais (itens/CMV)**, que continua batendo na Olist item a item em pelo
+menos dois lugares (CMV do DRE e CMV Paralelo) mesmo depois da mudança de 2026-11-27 — ver
+Fase 2/3 na seção 10.
 
 ## 4. Princípio norteador: o que pode ser espelhado e o que tem que ficar ao vivo
 
@@ -156,14 +167,14 @@ Olist", separado das tabelas que são do app em si (`financeiro_*`, `usuarios`, 
 
 | Tabela proposta | Status | O que muda |
 |---|---|---|
-| `olist_contatos` | **Nova** | Cadastro de cliente/fornecedor (nome, cnpj, situação, vendedor, telefone, endereço, empresa). Alimenta a busca/listagem da aba Clientes, Importar e a busca de CNPJ em Relatórios — hoje, 3 lugares que batem na Olist ao vivo pra pesquisar a mesma coisa. |
+| `olist_contatos` | **Implementada (2026-11-27)** | Cadastro de cliente/fornecedor (nome, cnpj, situação, vendedor, telefone, endereço, empresa). Alimenta a busca/listagem da aba Clientes e a busca de CNPJ em Relatórios. **Pendente**: o lookup por CNPJ *dentro* do lote de `api/importar.js` continua indo à Olist ao vivo — não foi rewired nesta fase (importação em lote é um fluxo próprio, menos frequente que a busca interativa). |
 | `estoque_catalogo` → renomear conceitualmente pra "o cadastro completo de produto" | **Já existe, expandir** | Já tem cadastro + elegibilidade + custo. Falta só o saldo em estoque (próxima linha) pra virar o espelho completo de produto. |
 | `olist_estoque_saldo` | **Nova** (ou campo novo em `estoque_catalogo` com timestamp de atualização) | Snapshot da quantidade disponível por produto, atualizado por um sync com TTL curto (ver seção 6), não a cada abertura da aba. |
-| `olist_ordens_compra` (+ itens, como tabela filha ou jsonb) | **Nova** — exatamente o exemplo que o Rafael deu | Substitui as 2 chamadas live hoje (Estoque + CMV Paralelo) por uma leitura local nos dois lugares. |
+| `olist_ordens_compra` (+ itens, em jsonb) | **Implementada (2026-11-27)** | Espelho de TODAS as ordens de compra (qualquer situação), itens embutidos. Substituiu as 2 chamadas live (Estoque + compras do CMV Paralelo) por leitura local nos dois lugares — testado ao vivo (88 Rampa / 72 TF). |
 | `olist_contas_pagar` / `olist_contas_receber` | **Nova** — espelho cru, 1 linha por título | Hoje só existe o resultado já classificado (`financeiro_mensal`). Ter o título cru localmente permite reclassificar/reprocessar o DRE **sem nenhuma chamada à Olist**, e abre caminho pra qualquer relatório futuro de contas a pagar/receber sem depender da Olist. `financeiro_mensal` passaria a ser *derivada* desta tabela, calculada localmente. |
-| `olist_notas_fiscais` + `olist_notas_fiscais_itens` | **Expandir o que já existe** (`relatorio_cache` guarda só o cabeçalho) | Cobre **notas de venda, devoluções, serviço, representação e águia** — são os mesmos 5 tipos que `relatorio_cache` já guarda hoje (coluna `tipo`), só falta o item (produto × quantidade × custo), que hoje é buscado ao vivo em 2-3 sincronizações diferentes, cada uma repetindo a mesma chamada à Olist pra uma nota que já foi vista antes. |
+| `olist_notas_fiscais` + `olist_notas_fiscais_itens` | **Expandir o que já existe** (`relatorio_cache` guarda só o cabeçalho) | Cobre **notas de venda, devoluções, serviço, representação e águia** — são os mesmos 5 tipos que `relatorio_cache` já guarda hoje (coluna `tipo`), só falta o item (produto × quantidade × custo), que hoje é buscado ao vivo em 2-3 sincronizações diferentes, cada uma repetindo a mesma chamada à Olist pra uma nota que já foi vista antes. **Ainda válida após 2026-11-27**: a mudança de CMV daquela data só trocou a *fonte da lista* de notas (de listagem live pra `relatorio_cache`) — o *detalhe por item* (`buscarDetalheNotaVendaV2` em `calcularCmvNota`, uma chamada V2 por nota) continua ao vivo, tanto no CMV do DRE quanto no CMV Paralelo. Essa tabela resolveria os dois de uma vez. |
 | `olist_fretes_ctes` (hoje `estoque_fretes_ctes`) | **Já existe, mas estreito** | Hoje só guarda CTe que o sync já conseguiu ligar a uma ordem de compra (pro rateio de frete do CMV Paralelo) — não é um espelho geral de CTe, é um caso particular. Se aparecer outro uso pra CTe além do frete de compra, vale generalizar essa tabela pra guardar toda CTe de entrada, ligada ou não a uma OC, em vez de criar outra tabela nova. |
-| `olist_vendedores` | **Nova — achado nesta revisão** | Cadastro de vendedor da Olist (id, nome, ativo). Baixo esforço: é uma listagem só, sem detalhe por item. Resolve a fragilidade de hoje (cruzar relatório só pelo nome em texto livre). |
+| `olist_vendedores` | **Implementada (2026-11-27)** | Cadastro de vendedor da Olist (id, nome). Sincronizada junto com `olist_contatos` (listagem única, 7 vendedores por empresa). **Ainda não consumida** em nenhum relatório — hoje resolve só a disponibilidade do dado; cruzar relatório por `vendedor_id` em vez de nome em texto livre continua como melhoria pendente, não feita nesta fase. |
 | `olist_extrato_bancario` / `olist_contas_bancarias` | **Bloqueada — depende de permissão** | Só vira viável se o Rafael ampliar o escopo do app no painel da Tiny (mesma barreira que já existe pra `/caixa`, documentada no CLAUDE.md). Ver Fase 5. |
 | `financeiro_categorias` | Já bem resolvido | Nenhuma mudança — é o exemplo de como as outras tabelas deveriam funcionar. |
 
@@ -212,24 +223,32 @@ abrem a aba Estoque em sequência rápida, ou quando a mesma pessoa recarrega a 
 
 ## 7. Impacto nos módulos existentes
 
-- **Clientes/Importar**: busca/listagem passa a ler `olist_contatos` (Supabase, instantâneo).
-  Abrir um cliente específico continua indo à Olist pro limite de crédito — sem mudança de
-  comportamento percebido, só menos chamadas na busca.
-- **Estoque**: catálogo já é local; saldo passa a ter TTL em vez de sempre ao vivo; ordens de
-  compra pendentes passam a ler `olist_ordens_compra`.
-- **Financeiro/DRE**: a maior refatoração. `montarDRE` passaria a ler `olist_contas_pagar`/
-  `olist_contas_receber` (locais) e aplicar a classificação (regime, grupo, leaf) como um
-  cálculo local — o sync diário vira só "atualizar o espelho cru", separado de "classificar
-  pro DRE". Isso simplifica o `api/financeiro.js` (hoje com ~65 funções fazendo as duas coisas
-  misturadas) e torna qualquer ajuste de regra de classificação **instantâneo** (recalcula
-  local, sem esperar o próximo sync nem gastar uma chamada à Olist). Se o extrato bancário um
-  dia for liberado (seção 2), esse é o módulo que ganharia uma conciliação de caixa real.
-- **CMV Paralelo**: compras/vendas do mês passam a vir de `olist_ordens_compra` e
-  `olist_notas_fiscais_itens` locais — o botão "Sincronizar" continua existindo, mas passa a
-  sincronizar o espelho geral (reaproveitado por todo o app), não uma cópia paralela só pra
-  essa tela.
-- **Relatórios**: já é o módulo mais próximo do ideal — ganha a consolidação de itens de nota
-  compartilhada com o CMV, e pode passar a agrupar por `olist_vendedores` em vez de texto livre.
+- **Clientes/Importar**: ✅ **feito (2026-11-27)** — busca/listagem lê `olist_contatos`
+  (Supabase, instantâneo). Abrir um cliente específico continua indo à Olist pro limite de
+  crédito, de propósito (sem mudança de comportamento percebido, só menos chamadas na busca).
+  **Pendente**: o lookup por CNPJ dentro do loop de `api/importar.js` ainda bate na Olist ao
+  vivo, item por item do lote — não foi rewired nesta fase (ver §5).
+- **Estoque**: ✅ **ordens de compra pendentes, feito (2026-11-27)** — lê `olist_ordens_compra`
+  em vez de ao vivo. **Ainda pendente**: saldo em estoque continua sempre ao vivo, sem TTL
+  (Fase 4) — catálogo (`estoque_catalogo`) já era local antes desta revisão.
+- **Financeiro/DRE**: ainda a maior refatoração pendente, mas o desenho mudou em relação à
+  proposta original desta seção — em 2026-11-27 (outra sessão, não esta Fase) a receita (1.01)
+  e o CMV (4.01) passaram a compartilhar `relatorio_cache` como fonte da *lista* de notas
+  (eliminando a listagem live duplicada entre os dois), com paridade nota-a-nota verificada.
+  Isso NÃO substitui a proposta de `olist_contas_pagar`/`olist_contas_receber` crus desta
+  seção — contas a pagar/receber continuam sem espelho cru, e o detalhe por item de cada nota
+  (pro custo do CMV) continua uma chamada V2 ao vivo por nota (`calcularCmvNota`). `montarDRE`
+  ainda misturaria as duas coisas (buscar + classificar) se essa fase for feita — a Fase 2
+  continua válida como proposta, sem alteração de escopo.
+- **CMV Paralelo**: compras já leem `olist_ordens_compra` (✅ feito, 2026-11-27, Fase 1) —
+  vendas continuam buscando nota a nota ao vivo na Olist, exatamente como antes. A proposta de
+  `olist_notas_fiscais_itens` desta seção resolveria as duas pontas que ainda restam ao vivo:
+  o detalhe de nota do CMV Paralelo **e** o do CMV do DRE (ver §5) — não é mais só uma
+  conveniência de uma tela, é um ganho duplicado.
+- **Relatórios**: sem mudança nesta fase. Continua o módulo mais próximo do ideal — ganharia a
+  consolidação de itens de nota compartilhada com o CMV (mesma observação de antes), e pode
+  passar a agrupar por `olist_vendedores` (já disponível desde 2026-11-27, ainda não consumido
+  — ver §5) em vez de texto livre.
 
 ## 8. Funcionalidades novas, sem chamada à Olist
 
@@ -274,28 +293,42 @@ já encontrar o dado que precisa, sem esperar por um sync novo.
 Ordenado por impacto (volume de chamadas eliminadas × frequência de uso) dividido pelo
 risco/esforço de cada mudança.
 
-**Fase 1 — maior impacto, menor risco**
-- `olist_contatos`: espelha cadastro de cliente, sync incremental, busca/listagem passa a ler
-  daqui. Maior volume de chamadas eliminadas (é o uso mais frequente do app) e menor risco
-  (não toca em nenhuma lógica de crédito/DRE — só pesquisa).
-- `olist_ordens_compra`: exatamente o exemplo que o Rafael deu, net-new, sem substituir
-  nenhuma lógica de classificação complexa.
-- `olist_vendedores`: achado desta revisão, o mais barato de todos (listagem simples, sem
-  detalhe por item) — bom pra entrar junto nesta fase.
-- **Essas três tabelas (`olist_contatos`, `olist_produtos`/saldo, `olist_vendedores`) são
-  também o pré-requisito direto de uma futura força de vendas** (seção 2.1) — mais um motivo
-  pra priorizá-las agora, independente dessa direção se concretizar ou não.
+**Fase 1 — maior impacto, menor risco — ✅ CONCLUÍDA (2026-11-27, commit `cb8e378`, ainda não
+enviado ao GitHub)**
+- `olist_contatos`: ✅ feito — cadastro de cliente espelhado, sync incremental
+  (`?acao=sync-diario` em `api/contatos.js`), busca/listagem da aba Clientes e Relatórios lê
+  daqui. Testado ao vivo (8571 Rampa / 1175 TF). **Não cobre** o lookup de CNPJ dentro do loop
+  de `api/importar.js`, que continua ao vivo (ver §5/§7) — deixado de fora deliberadamente
+  nesta fase por ser um fluxo mais raro (importação em lote) que a busca interativa.
+- `olist_ordens_compra`: ✅ feito — espelho de qualquer situação, itens embutidos, sync
+  próprio (`?acao=sync-ordens-compra` em `api/estoque.js`). Testado ao vivo (88 Rampa / 72 TF),
+  religado em dois lugares: compras pendentes do relatório de Estoque e compras do CMV
+  Paralelo (incluindo o lookup de OC por número usado no vínculo de CTe).
+- `olist_vendedores`: ✅ feito — sincronizado junto com contatos (7 vendedores por empresa).
+  **Não consumido ainda** em nenhum relatório (ver §5) — ficou disponível, mas a troca de
+  "agrupar por nome" pra "agrupar por `vendedor_id`" em Relatórios não foi feita nesta fase.
+- As três tabelas já valem como pré-requisito de uma futura força de vendas (seção 2.1),
+  independente dessa direção avançar ou não.
 
-**Fase 2 — maior esforço, maior ganho estrutural**
+**Fase 2 — maior esforço, maior ganho estrutural — ainda proposta, sem mudança de escopo**
 - `olist_contas_pagar`/`olist_contas_receber` crus + `financeiro_mensal` passa a ser derivada
   localmente. Essa é a fase que precisa de validação cuidadosa contra os números já conferidos
-  do DRE antes de trocar a fonte.
+  do DRE antes de trocar a fonte. **Revisado nesta data**: a mudança de CMV de 2026-11-27 (ver
+  §7) não antecipa nem substitui nada desta fase — ela resolveu a *fonte da lista* de notas de
+  receita/CMV, não o título cru de contas a pagar/receber, que continua exatamente como estava.
 
-**Fase 3 — depende de confirmação externa**
+**Fase 3 — depende de confirmação externa — ainda proposta, escopo reforçado (não reduzido)**
 - Investigar webhooks reais no painel da Tiny (precisa do Rafael). Se existir pra
   produtos/preço/estoque/pedidos, pilotar num só tópico antes de expandir.
 - Consolidar itens de nota fiscal (`olist_notas_fiscais_itens`) compartilhado entre CMV e CMV
-  Paralelo.
+  Paralelo. **Revisado nesta data, por causa da pergunta "a mudança de CMV de 2026-11-27 torna
+  essa proposta obsoleta?" — não**: aquela mudança só trocou de onde vem a *lista* de notas do
+  CMV (passou a ser `relatorio_cache`, igual a receita); o *detalhe* de cada nota (itens, pra
+  calcular custo) continua uma chamada V2 ao vivo por nota, tanto no CMV do DRE
+  (`calcularCmvNota`) quanto no CMV Paralelo (sync de vendas). Essa tabela resolveria as duas
+  pontas de uma vez — se antes era "uma conveniência pro CMV Paralelo", hoje é "elimina a
+  última chamada ao vivo por nota que resta no módulo financeiro inteiro". Prioridade mantida,
+  não rebaixada.
 
 **Fase 4 — refinamento**
 - Cache com TTL pro saldo de estoque.
@@ -308,9 +341,10 @@ risco/esforço de cada mudança.
   `/caixa`/extrato bancário/contas bancárias. Só depois disso faz sentido desenhar
   `olist_extrato_bancario` de verdade — sem a permissão, é especulação.
 
-Cada fase é independente — dá pra parar depois da Fase 1 e já ter o ganho mais visível
-(busca de cliente instantânea) sem se comprometer com a parte mais arriscada (Fase 2), e a
-Fase 5 pode avançar em paralelo com qualquer outra, já que depende só do Rafael, não de mim.
+Cada fase é independente — a Fase 1 já está concluída e seu ganho mais visível (busca de
+cliente instantânea) já está em produção, sem comprometer com a parte mais arriscada (Fase 2),
+que continua em aberto. A Fase 5 pode avançar em paralelo com qualquer outra, já que depende só
+do Rafael, não de mim.
 
 ## Sources
 - [Notification Mechanism — dev.olist.com](https://dev.olist.com/en/guides-and-tutorials/overview/notification-mechanism) (webhook de pedidos)

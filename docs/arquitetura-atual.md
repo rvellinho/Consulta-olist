@@ -94,7 +94,7 @@ Todas as 22 tabelas deste app têm **RLS ligado e sem nenhuma policy** (deny-all
 |---|---|---|---|
 | `financeiro_plano_contas` | `codigo_grupo` | `linha_dre`, `regime` (competencia/caixa/manual), `entra_dre`, `fonte_tiny` | 20 linhas, seed manual, **sem** coluna `empresa` (compartilhado pelas duas empresas). |
 | `financeiro_categorias` | `(empresa, categoria_id)` | `codigo_grupo`, `codigo_leaf`, `grupo_raw`, `descricao_raw`, `forca_manual` | 188 linhas. Cache de `GET /categorias-receita-despesa`, sincronizado 1x/dia. |
-| `financeiro_mensal` | `id` (serial) | `empresa, ano, mes, codigo_grupo, categoria_id, titulo_tipo, titulo_id, valor, origem, regime, intercompany, descricao, historico, data_emissao, data_pagamento` | 1.422 linhas. **Uma linha por título/NF**, nunca pré-somado. `titulo_tipo` aceito: `receber, pagar, cmv, cmv_devolucao, devolucao, ajuste_conciliacao, nf_produto, nf_servico` (o CHECK ainda permite `ajuste_conciliacao`, que é legado — nenhum código grava mais isso). `origem` aceito: `tiny_caixa, tiny_competencia, tiny_historico, manual, tiny_notas_itens, relatorio_cache, ajuste_conciliacao` — **`tiny_historico` ainda é permitido pelo CHECK apesar de o mecanismo que o gerava ter sido removido por completo em 2026-11-26** (constraint não foi estreitada; não há risco prático, é só uma folga que sobrou). |
+| `financeiro_mensal` | `id` (serial) | `empresa, ano, mes, codigo_grupo, categoria_id, titulo_tipo, titulo_id, valor, origem, regime, intercompany, descricao, historico, data_emissao, data_pagamento` | 1.422+ linhas. **Uma linha por título/NF**, nunca pré-somado. `titulo_tipo` aceito: `receber, pagar, cmv, cmv_devolucao, devolucao, ajuste_conciliacao, nf_produto, nf_servico` (o CHECK ainda permite `ajuste_conciliacao`, que é legado — nenhum código grava mais isso). **`cmv`/`cmv_devolucao` (desde 2026-11-27)**: o grupo `4.01` (renomeado "Custo da Mercadoria Vendida (CMV)") passou a somar por NF em `relatorio_cache` — a mesma fonte que já alimenta a receita por NF (grupo 1.01) — em vez de listar nota de venda direto na Olist V2; isso garante paridade nota-a-nota entre receita e CMV (toda NF de receita tem uma linha de CMV correspondente, e vice-versa) e elimina uma chamada duplicada que a função antiga fazia. `origem` aceito: `tiny_caixa, tiny_competencia, tiny_historico, manual, tiny_notas_itens, relatorio_cache, ajuste_conciliacao` — **`tiny_historico` ainda é permitido pelo CHECK apesar de o mecanismo que o gerava ter sido removido por completo em 2026-11-26** (constraint não foi estreitada; não há risco prático, é só uma folga que sobrou). **Toda escrita passa por `upsertMensal`** (usada por CMV, receita por NF e contas a pagar) — até 2026-11-27 essa função não checava o status HTTP da gravação no Supabase, então um lote recusado silenciosamente perdia dado sem erro nenhum (achado reprocessando o CMV: 27 notas ficaram órfãs); corrigido pra lançar erro em `status >= 300`, caindo na mesma fila de retentativa que erro de rede já usava. |
 | `financeiro_lancamentos_manuais` | `id` (serial) | `empresa, ano, mes, codigo_grupo, categoria_id, subitem, valor, observacao, usuario` | 61 linhas (59 são as parcelas do 6.02.03 lançadas nesta mesma sessão). |
 | `financeiro_sync_status` | `empresa` | `em_andamento, pendentes, processados, total, ultima_tentativa_em, ultimo_erro` | 2 linhas. Checkpoint do sync diário financeiro (contas a pagar/receber + CMV). |
 | `financeiro_custo_mensal` | `(empresa, produto_id, ano, mes)` | `custo`, `congelado_em` | 173 linhas. Congelamento do custo usado no CMV de um mês já fora da janela de reprocessamento. |
@@ -106,7 +106,7 @@ Todas as 22 tabelas deste app têm **RLS ligado e sem nenhuma policy** (deny-all
 
 | Tabela | Chave | Campos-chave | Observação |
 |---|---|---|---|
-| `relatorio_cache` | `id` (identity), unique `(tipo, numero_nota, empresa)` | `tipo` (produto/servico/devolucao/representacao/aguia), `id_olist`, `data`, `vendedor`, `valor`, `cliente_cnpj`, `cliente_razao_social`, `responsavel`, `empresa` | 1.401 linhas. Fonte da aba Relatórios **e**, desde 2026-11-24, da receita por NF do DRE (grupo 1.01). |
+| `relatorio_cache` | `id` (identity), unique `(tipo, numero_nota, empresa)` | `tipo` (produto/servico/devolucao/representacao/aguia), `id_olist`, `data`, `vendedor`, `valor`, `cliente_cnpj`, `cliente_razao_social`, `responsavel`, `empresa` | 1.401 linhas. Fonte da aba Relatórios, da receita por NF do DRE (grupo 1.01, desde 2026-11-24) **e**, desde 2026-11-27, do CMV por NF (grupo 4.01) — a mesma tabela agora alimenta os dois lados do Lucro Bruto. |
 | `relatorio_cache_status` | `empresa` (unique), `id` smallint | `ultima_atualizacao`, `sincronizado_desde` | 2 linhas. |
 | `alteracoes_relatorio` | `id` (identity) | `tipo_nota, numero_nota, vendedor, data_emissao, observacao` | 3 linhas. **Não documentada no índice de tabelas do CLAUDE.md** — registra correções manuais de vendedor/data numa nota específica, usada pela tela de Relatórios (CRUD via `api/alteracoes.js`). |
 | `vendedor_responsavel` | `id` (identity) | `vendedor, tipo, responsavel` | 7 linhas. Também fora do índice do CLAUDE.md — mapeia vendedor → responsável (carteira) pra agrupar o relatório por responsável em vez de por vendedor individual. |
@@ -321,11 +321,14 @@ pela V2). `limiteCredito` sempre na raiz do payload V3, nunca em `dadosAdicionai
 R$0,00 é sempre enviado como R$1,00.
 
 ### 10.2 DRE — regime contábil
-Receita e impostos sobre venda: competência. Despesas: caixa. CMV (estoque, grupo 4.01):
-competência (nota de venda × custo do produto, não compra paga). Receita (1.01, todas as
-empresas): vem de NF (`relatorio_cache`), nunca de título de contas a receber — título de
-receita é sempre excluído de `financeiro_mensal`. Impostos (5.01/5.02): catalogação manual
-obrigatória, nada entra automático.
+Receita e impostos sobre venda: competência. Despesas: caixa. Receita (1.01, todas as
+empresas) e CMV (4.01, "Custo da Mercadoria Vendida (CMV)", desde 2026-11-27) vêm da **mesma
+fonte**: NF em `relatorio_cache`, nunca de título de contas a receber/pagar nem de listagem
+direta de nota na Olist — título de receita é sempre excluído de `financeiro_mensal`. O CMV se
+divide em dois leafs sintéticos, Vendas (nota × custo do produto) e Devoluções (nota de entrada
+do cliente, valor negativo) — a soma dos dois é o CMV final, e a mesma NF que gera receita
+sempre gera uma linha de CMV correspondente (paridade verificada, não só esperada). Impostos
+(5.01/5.02): catalogação manual obrigatória, nada entra automático.
 
 ### 10.3 Intercompany Rampa↔TF
 Automático só pra receita/CMV de venda Rampa→TF (grupos 1.01/4.01): Real sempre cheio,
@@ -345,7 +348,7 @@ fora da janela precisa ser lançado manualmente em `financeiro_lancamentos_manua
 
 ## 11. Catálogo de padrões de bug (referência rápida)
 
-O CLAUDE.md documenta 13 "Erros conhecidos" numerados. Agrupando por padrão estrutural (o
+O CLAUDE.md documenta 14 "Erros conhecidos" numerados. Agrupando por padrão estrutural (o
 que mais importa pra uma análise de arquitetura, já que o mesmo padrão se repetiu várias
 vezes em código novo):
 
@@ -360,9 +363,15 @@ vezes em código novo):
 5. **Campo de "última atividade" sobrescrito por um PATCH que reenvia o objeto inteiro**
    (item 13) — qualquer função que lê-e-regrava estado precisa nunca carregar um campo que
    outra função já escreve via PATCH parcial.
+6. **Função de ESCRITA compartilhada sem checar status HTTP** (item 14, achado 2026-11-27) —
+   mesma categoria do item 1, mas do lado de dentro: `upsertMensal` (usada por CMV, receita por
+   NF e contas a pagar em `api/financeiro.js`) gravava no Supabase sem checar se a gravação deu
+   certo; um lote recusado silenciosamente (27 notas de CMV) desaparecia sem erro nenhum.
+   "É só gravar no nosso próprio banco" não dispensa a mesma checagem que já existe pra leitura
+   da Olist.
 
-Esses 5 padrões são o material mais útil pra revisar código novo antes de publicar — mais do
-que os 13 itens individuais.
+Esses 6 padrões são o material mais útil pra revisar código novo antes de publicar — mais do
+que os 14 itens individuais.
 
 ## 12. Pontos de atenção observados nesta varredura
 
@@ -392,3 +401,14 @@ essa fica pro próximo passo, usando este documento como base):
 - **Nenhuma suíte de testes automatizados** — toda verificação de regressão até hoje foi
   manual, ao vivo, via `vercel dev` contra produção (prática já estabelecida e documentada
   no CLAUDE.md, mas vale registrar como característica estrutural, não só como nota de rodapé).
+- **Receita e CMV do DRE agora compartilham fonte (`relatorio_cache`) e função de escrita
+  (`upsertMensal`)** (seção 10.2) — ganho de consistência (paridade garantida nota-a-nota), mas
+  também acoplamento: um bug em `upsertMensal` afeta os dois ao mesmo tempo, como já aconteceu
+  (seção 11, padrão 6). Vale lembrar disso antes de adicionar um terceiro consumidor na mesma
+  função sem reforçar os testes manuais de paridade.
+- **Fase 1 do plano de otimização implementada (2026-11-27)**: `olist_contatos`,
+  `olist_vendedores` e `olist_ordens_compra` (seções 3.1/3.2) passaram a existir, com sync
+  próprio e os três pontos de leitura mais frequentes (busca de Clientes, relatório de Estoque,
+  compras do CMV Paralelo) religados pra ler do espelho em vez da Olist ao vivo. A busca por
+  CNPJ feita *dentro* de `api/importar.js` (lote de importação) continua ao vivo — não foi
+  tocada por esta fase, só a busca da aba Clientes/Relatórios (ambas via `api/contatos.js`).
