@@ -180,27 +180,54 @@ Olist", separado das tabelas que são do app em si (`financeiro_*`, `usuarios`, 
 
 ## 6. Como manter os espelhos atualizados com o mínimo de chamadas
 
-### 6.1 Webhooks da Olist — pesquisado, precisa confirmar ao vivo
+### 6.1 Webhooks da Olist — confirmado ao vivo (2026-11-28), disponível e pronto pra usar
 
-A documentação pública da Olist (`dev.olist.com`) descreve um mecanismo de notificação com
-pelo menos o tópico de **pedidos** (dispara quando um pedido é criado ou atualizado). Uma
-integração de terceiros (VNDA) usa notificações separadas para **estoque, produtos, rastreio,
-nota fiscal e preço** — sugerindo que esses tópicos também existem. Por outro lado, pelo menos
-um integrador de cobranças relata que a **API v3 não expõe webhook de contas a receber** —
-só dá pra sincronizar por ciclo periódico.
+A Olist ERP (Tiny) tem um mecanismo de webhook de verdade, via uma extensão própria
+("Webhooks", grátis) que precisa estar instalada na Loja de Extensões da conta — **confirmado
+ao vivo, pelo Rafael, direto na conta Rampa, com acompanhamento no navegador**: a extensão já
+está instalada, sem nenhum bloqueio de plano. A tela fica em `Configurações → geral → Outras
+configurações → Webhooks` (`erp.olist.com/configuracoes_webhooks_empresa`) e tem 4 toggles,
+**todos desligados hoje**:
 
-Isso bate com o princípio da seção 4: os tópicos com webhook aparente são justamente os de
-cadastro/baixa frequência de mudança (produto, preço, nota) ou evento discreto (pedido) —
-não os financeiros.
+- **Receber notificações de vendas** — dispara quando um pedido/venda é criado ou alterado.
+- **Receber notificações de pedidos enviados** — dispara quando o pedido avança pra "enviado".
+- **Receber notificações de lançamentos de estoque** — dispara em movimentação de saldo.
+- **Receber notificações de notas fiscais autorizadas** — dispara quando uma NF-e é autorizada.
 
-**Isso precisa ser confirmado ao vivo**, do mesmo jeito que todo o resto deste projeto já
-trata a documentação da Olist como ponto de partida, nunca como verdade — a prática
-estabelecida no `CLAUDE.md` é sempre testar contra a conta real antes de confiar. O lugar
-certo pra confirmar é o painel de apps da própria Tiny (mesmo painel onde hoje se vê os ~48
-escopos de permissão do nosso app OAuth) — procurar por "Webhooks" ou "Notificações". Não fiz
-essa verificação ainda porque exige acesso ao painel da conta, que é só do Rafael.
+Isso cobre bem os tópicos de cadastro/baixa frequência (produto/estoque, pedido, nota) — como
+já previsto aqui pelo princípio da seção 4 — mas segue sem cobertura pra contas a
+pagar/receber (nenhuma fonte, nem a própria tela, menciona esse tópico; o financeiro continua
+dependendo de sync periódico mesmo se o resto migrar pra webhook).
 
-### 6.2 Na ausência de webhook confirmado: generalizar o padrão que já existe
+Ligar um toggle revela um campo de texto só pra URL daquele evento (testado em "vendas" e
+"estoque", os dois com **campo vazio** — nada salvo, nada foi alterado na conta real). Isso
+**corrige uma suposição**: o Rafael imaginava que o Mercos já recebia aviso de mudança de
+estoque por aqui, já que consome o mesmo rate limit da conta — mas campo vazio quer dizer que
+não é por este mecanismo. O mais provável é que o Mercos faça *polling* (ele mesmo consultando
+a API periodicamente), não recebimento passivo de webhook — consistente com o já documentado no
+CLAUDE.md (Mercos consome do teto de 60 req/min, padrão típico de quem fica puxando dado, não de
+quem só escuta). **Consequência prática**: o campo de URL de estoque está livre — não tem
+nenhuma integração existente pra atrapalhar se a gente cadastrar nossa própria URL ali.
+
+**Pendências antes de ligar de verdade** (nenhuma delas é bloqueio externo — são só trabalho
+nosso, ver Fase 3 na seção 10):
+1. Construir o endpoint receptor — não existe hoje, e **não pode ser arquivo novo em `api/`**,
+   porque o projeto já está exatamente no teto de 12 funções serverless do plano Hobby
+   (confirmado contando os arquivos atuais) — precisa entrar dentro de um arquivo que já existe
+   (`api/estoque.js` é o candidato natural, com uma rota nova tipo `?acao=webhook-estoque`).
+2. Decidir o que esse endpoint faz ao ser chamado — a Olist só manda um aviso de "mudou", não o
+   dado completo (confirmado pela doc: "seu app deve usar esse ID pra fazer um GET e buscar os
+   dados completos"), então o endpoint precisaria buscar o produto na Olist e atualizar
+   `estoque_catalogo`/saldo local.
+3. A Olist reenvia um webhook que falhar até 10x (intervalos crescentes, +5min a cada
+   tentativa) e **remove o webhook automaticamente** após 20 falhas consecutivas na mesma
+   notificação — o endpoint precisa responder `200` rápido (processamento pesado fora do
+   handler síncrono, mesma regra de "não processar pesado no serverless" já em uso no projeto)
+   e ser monitorado, ou corre o risco de a Olist desativar o webhook sem avisar e o espelho
+   silenciosamente parar de atualizar — mesma categoria de "falha silenciosa" já documentada
+   várias vezes no CLAUDE.md.
+
+### 6.2 Enquanto o webhook não está implementado do nosso lado: generalizar o padrão que já existe
 
 O projeto já tem, espalhado em 3 lugares diferentes (catálogo de estoque, sync financeiro,
 impostos), a mesma receita: checkpoint de progresso + "frescor" (não revisita um item visto
@@ -280,8 +307,9 @@ já encontrar o dado que precisa, sem esperar por um sync novo.
 - **O limite de 60 req/min da Olist não desaparece** — ele só passa a ser gasto no sync
   (previsível, fora do horário de uso) em vez de no uso (imprevisível, na hora que o analista
   está trabalhando). Isso é uma melhoria real de experiência, mas não "elimina" o limite.
-- **Webhook, se existir de verdade, também tem custo**: um endpoint novo que recebe eventos da
-  Olist ainda conta pro limite de 12 funções serverless do Hobby, precisa de validação de
+- **Webhook, mesmo confirmado disponível (seção 6.1), tem custo de implementação**: o endpoint
+  receptor precisa entrar dentro de um arquivo `api/*.js` já existente (o projeto já está no
+  teto de 12 funções do Hobby, não dá pra criar um arquivo novo), precisa de validação de
   autenticidade do payload, e precisa ser resiliente a evento duplicado/fora de ordem — não é
   "de graça" só porque reduz chamadas de leitura.
 - **A Olist continua sendo a única fonte de verdade pra escrita** — nada disso muda onde o
@@ -317,9 +345,18 @@ enviado ao GitHub)**
   §7) não antecipa nem substitui nada desta fase — ela resolveu a *fonte da lista* de notas de
   receita/CMV, não o título cru de contas a pagar/receber, que continua exatamente como estava.
 
-**Fase 3 — depende de confirmação externa — ainda proposta, escopo reforçado (não reduzido)**
-- Investigar webhooks reais no painel da Tiny (precisa do Rafael). Se existir pra
-  produtos/preço/estoque/pedidos, pilotar num só tópico antes de expandir.
+**Fase 3 — não depende mais de confirmação externa (resolvido em 2026-11-28), pronta pra
+implementar**
+- ✅ Confirmado ao vivo: a extensão "Webhooks" está instalada, grátis, e disponível na conta
+  Rampa — não é bloqueio de plano (ver seção 6.1). Falta só construir o lado de cá: um
+  endpoint receptor dentro de `api/estoque.js` (sem arquivo novo, já estamos no teto de 12
+  funções do Hobby) que recebe o aviso de "mudou o estoque do produto X", busca o dado
+  completo na Olist e atualiza o espelho local — e cadastrar a URL desse endpoint no toggle
+  "lançamentos de estoque" (hoje vazio, sem conflito com nenhuma integração existente).
+- Pilotar só no tópico de estoque primeiro (maior ganho, e é o que o CMV/relatório de Estoque
+  mais usa) antes de ligar os outros 3 tópicos (vendas, pedidos enviados, notas fiscais).
+- Consolidar itens de nota fiscal (`olist_notas_fiscais_itens`) compartilhado entre CMV e CMV
+  Paralelo continua como proposta separada, sem relação direta com webhook — ver §5/§7.
 - Consolidar itens de nota fiscal (`olist_notas_fiscais_itens`) compartilhado entre CMV e CMV
   Paralelo. **Revisado nesta data, por causa da pergunta "a mudança de CMV de 2026-11-27 torna
   essa proposta obsoleta?" — não**: aquela mudança só trocou de onde vem a *lista* de notas do
@@ -350,3 +387,6 @@ do Rafael, não de mim.
 - [Notification Mechanism — dev.olist.com](https://dev.olist.com/en/guides-and-tutorials/overview/notification-mechanism) (webhook de pedidos)
 - [Olist (Tiny) — docs.dunning.kobana.com.br](https://docs.dunning.kobana.com.br/en/integracoes/olist) (relato de ausência de webhook de contas a receber na v3)
 - Especificação OpenAPI da API v3 (`erp.olist.com/public-api/v3/swagger/swagger-mintlify.json`) — base do inventário de 33 recursos na seção 2
+- [Documentação de Webhooks — api-docs.erp.olist.com](https://api-docs.erp.olist.com/documentacao/webhooks/webhooks) (extensão "Webhooks" na Loja de Extensões, eventos de pedido/NF/estoque/produto, regras de retentativa e remoção automática após 20 falhas) — pesquisa trazida pelo Rafael, 2026-11-28
+- [Atualização de estoque — api-docs.erp.olist.com](https://api-docs.erp.olist.com/api-v2/webhooks/atualizacao-estoque) (confirma tópico de estoque)
+- [Como fazer integração com o Tiny por pedido — ajuda.logmanager.com.br](https://ajuda.logmanager.com.br/docs/como-fazer-integracao-com-o-tiny-por-pedido/) (confirma tópico de pedidos/rastreio)
