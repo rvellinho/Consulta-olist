@@ -2217,6 +2217,38 @@ corrigido.
   leitura paginada (`buscarPaginaComRetentativa`) — não dá pra assumir que só porque é "só gravar
   no nosso próprio banco" (em vez de bater na Olist) a escrita não precisa da mesma checagem.
 
+#### Bug achado fechando setembro: `lote` compartilhado entre pagar e CMV sem flush gerava upsert com chaves misturadas (corrigido, 2026-11-28)
+`lote`/`processadosDesdeCheckpoint` (em `executarSyncDiario`) são compartilhados pelas fases de
+pagar e CMV — se a fila de pagar esvaziasse exatamente no meio de um checkpoint (menos de 20
+itens desde o último `salvarLote()`), esses itens heterogêneos ficavam presos em `lote` até a
+fase de CMV começar a empilhar objetos de formato diferente (cmv tem `intercompany`, não tem
+`data_pagamento`/`historico`; pagar é o oposto) — o primeiro `salvarLote()` da fase de CMV
+tentava gravar um lote com chaves inconsistentes entre os itens, e o PostgREST rejeitava o
+upsert inteiro com `PGRST102 "All object keys must match"`, numa retentativa infinita (o erro
+nunca muda o estado, só volta a acontecer). Achado ao vivo fechando setembro/2026 da Rampa
+(2026-11-28): a fila de pagar, menor que a do cron normal de 2 meses, esvaziou sozinha dentro
+do mesmo orçamento de tempo — algo que o cron normal nunca tinha disparado (volume grande o
+bastante pra sempre estourar o orçamento antes de a fila de pagar zerar na mesma chamada).
+**Corrigido**: `await salvarLote()` explícito logo antes do `while` da fase de CMV, garantindo
+que `lote` sempre começa vazio pra ela, não importa como a fase de pagar terminou. Mesma
+categoria de bug de sempre (estado carregado entre fases que deveriam ser independentes) — ver
+"Erros conhecidos" no fim deste arquivo.
+
+### Fechamento manual de um mês fora da janela (`mesFechamento`) — 2026-11-28
+Pedido do Rafael: reabrir/fechar um mês que já saiu da janela normal de 2 meses (ex: setembro,
+que só foi "mês anterior" muito antes de todas as correções de novembro — receita por NF, CMV
+com devolução, intercompany nível 3, etc.) — sem mexer no processamento automático do mês
+corrente. `executarSyncDiario` (`api/financeiro.js`) aceita `?mesFechamento=YYYY-MM` (só POST,
+nunca chamado por cron nem pelo frontend): substitui inteiramente `mesAtual`/`mesAnterior` por
+esse único mês, tratado como **sempre fechado** (custo do CMV sempre congelado — mesma lógica
+de `obterCustoProduto`, só que aplicada ao único período), e usa uma chave própria de
+checkpoint em `financeiro_sync_status` (`<empresa>_fechamento_<mes>`, nunca a mesma linha do
+cron diário — senão os dois brigariam pelo mesmo checkpoint). `lerStatusSync`/
+`salvarStatusSync`/`marcarTentativaSync`/`criarStatusSync` ganharam um parâmetro opcional
+`chave` pra isso (default: a própria `empresa`, sem mudança de comportamento quando ausente).
+Mesma retentativa/checkpoint/paginação de sempre — só roda mais de uma chamada se o mês tiver
+volume suficiente pra estourar `ORCAMENTO_TOTAL_MS`.
+
 ---
 
 ## RLS (Row Level Security) nas 16 tabelas do projeto — ligado (2026-11-24)
@@ -2368,6 +2400,13 @@ era exposição teórica.
     qualquer um dos três fluxos sem deixar rastro. Mesma categoria do erro 7/10/11, só que numa
     função de ESCRITA no próprio Supabase, não de leitura da Olist — "é só gravar no nosso banco"
     não dispensa checar a resposta
+15. **Buffer (`lote`) compartilhado entre fases que empilham objetos de formato diferente, sem
+    flush explícito entre elas** → ver "Bug achado fechando setembro" no Módulo Financeiro. A fase
+    de pagar e a de CMV gravam no mesmo array `lote`; se uma fase esvaziar a fila sem bater o
+    checkpoint exato, os itens dela ficam presos até a próxima fase empilhar um formato diferente
+    em cima — o primeiro upsert dessa mistura quebra inteiro (`PGRST102`). Qualquer buffer
+    compartilhado entre fases de formato diferente precisa de um flush explícito na transição, não
+    só nos próprios checkpoints de cada fase
 
 ---
 

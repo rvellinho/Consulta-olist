@@ -703,16 +703,25 @@ async function calcularCmvNota(tokenV2, idNota, obterCusto) {
 
 // --- status / checkpoint (mesmo padrão de estoque_sync_status) ---
 
-async function lerStatusSync(empresa) {
-  const r = await httpsRequest("GET", supaHost(), `/rest/v1/financeiro_sync_status?empresa=eq.${empresa}&select=*`, null, supaHeaders);
+// `chave` é opcional e serve só pro fechamento manual de um mês fora da janela
+// normal (ver `mesFechamento` em executarSyncDiario) — isola o checkpoint
+// desse processamento avulso do checkpoint do cron diário normal (que usa só
+// `empresa`), senão os dois brigariam pela mesma linha em
+// financeiro_sync_status. Quando ausente, `chave` é a própria `empresa`
+// (comportamento de sempre, sem mudança pro cron).
+async function lerStatusSync(empresa, chave) {
+  chave = chave || empresa;
+  const r = await httpsRequest("GET", supaHost(), `/rest/v1/financeiro_sync_status?empresa=eq.${chave}&select=*`, null, supaHeaders);
   return parseJSON(r.text)?.[0] || null;
 }
-async function criarStatusSync(empresa) {
-  const payload = JSON.stringify({ empresa });
+async function criarStatusSync(empresa, chave) {
+  chave = chave || empresa;
+  const payload = JSON.stringify({ empresa: chave });
   await httpsRequest("POST", supaHost(), "/rest/v1/financeiro_sync_status?on_conflict=empresa", payload,
     { ...supaHeaders, "Content-Length": Buffer.byteLength(payload), Prefer: "resolution=ignore-duplicates,return=minimal" });
 }
-async function salvarStatusSync(empresa, status) {
+async function salvarStatusSync(empresa, status, chave) {
+  chave = chave || empresa;
   // `ultima_tentativa_em` é escrito só por marcarTentativaSync (timestamp
   // fresco a cada chamada, via PATCH parcial próprio) — nunca reenviar aqui
   // o valor que está no objeto `status` em memória, porque esse valor foi
@@ -728,18 +737,19 @@ async function salvarStatusSync(empresa, status) {
   // rodando todo dia sem parar — descartando todo o progresso já feito.
   const { ultima_tentativa_em, ...resto } = status;
   const payload = JSON.stringify(resto);
-  await httpsRequest("PATCH", supaHost(), `/rest/v1/financeiro_sync_status?empresa=eq.${empresa}`, payload,
+  await httpsRequest("PATCH", supaHost(), `/rest/v1/financeiro_sync_status?empresa=eq.${chave}`, payload,
     { ...supaHeaders, "Content-Length": Buffer.byteLength(payload), Prefer: "return=minimal" });
 }
 // Grava ANTES de qualquer trabalho arriscado (e de novo no catch fatal) —
 // mesmo motivo do estoque: sem isso uma falha bem no início não deixa
 // rastro nenhum depois que o log da Vercel expira (ver CLAUDE.md).
-async function marcarTentativaSync(empresa, erro) {
-  await criarStatusSync(empresa);
+async function marcarTentativaSync(empresa, erro, chave) {
+  chave = chave || empresa;
+  await criarStatusSync(empresa, chave);
   const campos = { ultima_tentativa_em: new Date().toISOString() };
   if (erro) campos.ultimo_erro = erro;
   const payload = JSON.stringify(campos);
-  await httpsRequest("PATCH", supaHost(), `/rest/v1/financeiro_sync_status?empresa=eq.${empresa}`, payload,
+  await httpsRequest("PATCH", supaHost(), `/rest/v1/financeiro_sync_status?empresa=eq.${chave}`, payload,
     { ...supaHeaders, "Content-Length": Buffer.byteLength(payload), Prefer: "return=minimal" });
 }
 
@@ -1009,6 +1019,21 @@ async function sincronizarReceitaPorNotasFiscais(empresa, periodos, categorias) 
 async function executarSyncDiario(req, res) {
   const empresa = String(req.query.empresa || "rampa").toLowerCase();
 
+  // Fechamento manual de um mês específico, fora da janela normal de 2 meses
+  // (mês atual + anterior) — pedido do Rafael, 2026-11-28: fechar o DRE de um
+  // mês que já saiu da janela antes de ela existir de verdade (ex: setembro,
+  // só "mês anterior" enquanto outubro era "mês atual", ou seja, bem antes de
+  // todas as correções de novembro — receita por NF, CMV com devolução,
+  // intercompany por categoria de nível 3, etc.). `mesFechamento=YYYY-MM` na
+  // query substitui inteiramente mesAtual/mesAnterior por esse único mês, e
+  // usa uma chave de checkpoint própria (`chaveStatus`) em
+  // financeiro_sync_status — nunca a mesma linha do cron diário normal,
+  // senão os dois brigariam pelo mesmo checkpoint. Nunca chamado pelo
+  // frontend nem por cron — só manual, uma vez, quando precisar reabrir um
+  // mês congelado.
+  const mesFechamentoParam = req.query.mesFechamento || null;
+  const chaveStatus = mesFechamentoParam ? `${empresa}_fechamento_${mesFechamentoParam}` : undefined;
+
   // A Vercel SEMPRE dispara o cron via GET (confirmado na documentação
   // oficial), marcando a chamada com o header `x-vercel-cron-schedule` (não
   // `x-vercel-cron`, que não existe e nunca bateu aqui). Por isso essa
@@ -1023,7 +1048,7 @@ async function executarSyncDiario(req, res) {
   // aqui quando NÃO é o cron de verdade.
   if (!vercelCron && req.method === "GET") {
     try {
-      const status = await lerStatusSync(empresa);
+      const status = await lerStatusSync(empresa, chaveStatus);
       return res.status(200).json({ ok: true, status });
     } catch (e) {
       return res.status(500).json({ erro: e.message });
@@ -1037,11 +1062,11 @@ async function executarSyncDiario(req, res) {
   const inicioExecucao = Date.now();
 
   try {
-    let status = await lerStatusSync(empresa);
+    let status = await lerStatusSync(empresa, chaveStatus);
     const ultimaAtividade = status?.ultima_tentativa_em || status?.iniciado_em;
     const iniciadoHaMuito = status?.em_andamento && ultimaAtividade
       && (Date.now() - new Date(ultimaAtividade).getTime() > TRAVADO_APOS_MS);
-    await marcarTentativaSync(empresa);
+    await marcarTentativaSync(empresa, null, chaveStatus);
 
     const accessToken = await getAccessToken(empresa);
     const tokenV2 = getConfigEmpresa(empresa).tokenV2;
@@ -1053,10 +1078,22 @@ async function executarSyncDiario(req, res) {
     await syncCategorias(empresa, accessToken);
     const categorias = await lerCategoriasMapeadas(empresa);
 
-    const hoje = new Date();
-    const mesAtual = { ano: hoje.getFullYear(), mes: hoje.getMonth() + 1 };
-    const mesAnterior = mesAlvoAnterior(mesAtual.ano, mesAtual.mes);
-    const periodos = [mesAtual, mesAnterior]; // reprocessa os 2 últimos meses, não assume mês fechado como imutável
+    let mesAtual, mesAnterior, periodos;
+    if (mesFechamentoParam) {
+      // Fechamento manual de um mês só — tratado como "mesAnterior" pra todo
+      // efeito de congelamento de custo (ver obterCustoProduto): mês fora da
+      // janela normal é sempre considerado fechado, nunca "aberto" como o mês
+      // corrente.
+      const [anoFech, mesFech] = mesFechamentoParam.split("-").map(Number);
+      mesAtual = { ano: anoFech, mes: mesFech };
+      mesAnterior = mesAtual;
+      periodos = [mesAtual];
+    } else {
+      const hoje = new Date();
+      mesAtual = { ano: hoje.getFullYear(), mes: hoje.getMonth() + 1 };
+      mesAnterior = mesAlvoAnterior(mesAtual.ano, mesAtual.mes);
+      periodos = [mesAtual, mesAnterior]; // reprocessa os 2 últimos meses, não assume mês fechado como imutável
+    }
 
     // Custo pro CMV: nunca busca na Olist aqui (ver comentário em cima de
     // calcularCmvNota) — lê o custo atual de todo o catálogo de uma vez e o
@@ -1151,7 +1188,7 @@ async function executarSyncDiario(req, res) {
         concluido_em: null,
         ultimo_erro: null,
       };
-      await salvarStatusSync(empresa, status);
+      await salvarStatusSync(empresa, status, chaveStatus);
       console.log(`[financeiro-sync:${empresa}] execução nova: ${filaReceita.length} contas a receber + ${filaPagarUnica.length} contas a pagar + ${filaCmv.length} notas de venda (cmv) a classificar`);
     } else {
       console.log(`[financeiro-sync:${empresa}] retomando: ${status.pendentes.receita.length} receber + ${status.pendentes.pagar.length} pagar + ${(status.pendentes.cmv || []).length} cmv pendentes`);
@@ -1215,7 +1252,7 @@ async function executarSyncDiario(req, res) {
       }
       status.pendentes.periodosPagar = periodosPagar;
       status.pendentes.idsVistosPagar = vistos;
-      await salvarStatusSync(empresa, status);
+      await salvarStatusSync(empresa, status, chaveStatus);
     }
 
     const filaReceita = [...status.pendentes.receita];
@@ -1259,7 +1296,7 @@ async function executarSyncDiario(req, res) {
       if (processadosDesdeCheckpoint >= SALVAR_PROGRESSO_A_CADA) {
         status.pendentes.receita = filaReceita;
         status.processados = status.total - filaReceita.length - filaPagar.length;
-        await salvarStatusSync(empresa, status);
+        await salvarStatusSync(empresa, status, chaveStatus);
         console.log(`[financeiro-sync:${empresa}] checkpoint (receita): ${status.processados}/${status.total}`);
         processadosDesdeCheckpoint = 0;
       }
@@ -1341,12 +1378,28 @@ async function executarSyncDiario(req, res) {
         await salvarLote();
         status.pendentes.pagar = filaPagar;
         status.processados = status.total - filaReceita.length - filaPagar.length - filaCmv.length;
-        await salvarStatusSync(empresa, status);
+        await salvarStatusSync(empresa, status, chaveStatus);
         console.log(`[financeiro-sync:${empresa}] checkpoint (pagar): ${status.processados}/${status.total}`);
         processadosDesdeCheckpoint = 0;
       }
     }
 
+    // `lote`/`processadosDesdeCheckpoint` são compartilhados entre as 3 fases
+    // (receita não usa `lote`, pagar e cmv usam) — sem este flush, se a fila
+    // de pagar esvaziar exatamente no meio de um checkpoint (restam < 20
+    // itens desde o último `salvarLote()`), esses itens ficam presos em
+    // `lote` até a fase de CMV começar a empilhar objetos com um formato
+    // DIFERENTE (cmv tem `intercompany`, não tem `data_pagamento`/
+    // `historico`; pagar é o oposto) — o primeiro `salvarLote()` da fase de
+    // CMV then tenta gravar um lote com chaves inconsistentes entre os itens,
+    // e o PostgREST rejeita o UPSERT inteiro com `PGRST102 All object keys
+    // must match`, numa retentativa infinita (achado ao vivo fechando
+    // setembro/2026 da Rampa, 2026-11-28 — a fila de pagar, menor que a do
+    // cron normal de 2 meses, chegou a esvaziar sozinha dentro do mesmo
+    // orçamento de tempo, expondo esse bug latente que o cron normal nunca
+    // tinha disparado). Flush explícito aqui garante que `lote` sempre
+    // começa vazio pra fase de CMV, não importa como a fase de pagar terminou.
+    await salvarLote();
     let semCustoNoLote = 0, itensNoLote = 0;
     while (grupoCmv && filaCmv.length > 0 && (Date.now() - inicioExecucao) < ORCAMENTO_TOTAL_MS) {
       const item = filaCmv.shift();
@@ -1379,7 +1432,7 @@ async function executarSyncDiario(req, res) {
         await salvarCongelamentos(novosCongelamentos);
         status.pendentes.cmv = filaCmv;
         status.processados = status.total - filaReceita.length - filaPagar.length - filaCmv.length;
-        await salvarStatusSync(empresa, status);
+        await salvarStatusSync(empresa, status, chaveStatus);
         console.log(`[financeiro-sync:${empresa}] checkpoint (cmv): ${status.processados}/${status.total}` +
           (itensNoLote ? ` — ${semCustoNoLote}/${itensNoLote} itens sem custo cadastrado neste lote` : ""));
         processadosDesdeCheckpoint = 0;
@@ -1406,18 +1459,18 @@ async function executarSyncDiario(req, res) {
       await sincronizarReceitaPorNotasFiscais(empresa, periodos, categorias);
       status.em_andamento = false;
       status.concluido_em = new Date().toISOString();
-      await salvarStatusSync(empresa, status);
+      await salvarStatusSync(empresa, status, chaveStatus);
       console.log(`[financeiro-sync:${empresa}] concluído: ${status.total} títulos classificados em ${Math.round((Date.now() - inicioExecucao) / 1000)}s`);
       return res.status(200).json({ ok: true, concluido: true, total: status.total });
     }
 
-    await salvarStatusSync(empresa, status);
+    await salvarStatusSync(empresa, status, chaveStatus);
     console.error(`[financeiro-sync:${empresa}] orçamento de tempo esgotado: ${status.processados}/${status.total} — precisa de outra chamada pra terminar`);
     return res.status(200).json({ ok: true, concluido: false, processados: status.processados, restante: filaReceita.length + filaPagar.length + filaCmv.length });
 
   } catch (e) {
     console.error(`[financeiro-sync:${empresa}] erro fatal:`, e.message);
-    try { await marcarTentativaSync(empresa, e.message); } catch (_) { /* best-effort */ }
+    try { await marcarTentativaSync(empresa, e.message, chaveStatus); } catch (_) { /* best-effort */ }
     return res.status(500).json({ erro: e.message, stack: e.stack });
   }
 }
