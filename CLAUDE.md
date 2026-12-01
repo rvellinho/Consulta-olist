@@ -420,11 +420,21 @@ Primeira implementação da Fase 3 de `docs/plano-otimizacao-arquitetura.md` (ex
 funções do Hobby) recebe o aviso de "mudou o estoque do produto X" e grava o saldo mais
 recente por produto em `estoque_saldo_webhook` (upsert por `empresa,produto_id`).
 
-- **Payload confirmado ao vivo na doc oficial da Olist antes de codificar** (nunca usar a doc
-  geral de webhooks como se valesse igual pra todo tópico): `produtos[]` já traz
-  `{id,sku,nome,saldo,saldo_anterior,tipo_movimento,deposito_id,deposito_nome,observacao}` —
-  o saldo novo já vem no próprio aviso, **não precisa de GET de volta na Olist** pra esse
-  tópico (diferente do que a doc geral de webhooks sugere pra outros tópicos).
+- **A doc oficial da Olist sobre o payload deste tópico estava errada — achado ao vivo em
+  produção, 2026-12-01.** O código original seguiu a doc (`produtos[]` com
+  `{id,sku,nome,saldo,saldo_anterior,tipo_movimento,deposito_id,deposito_nome,observacao}`),
+  mas o payload real, visto em vários avisos reais já recebidos desde o cadastro da URL no
+  painel (antes mesmo de qualquer teste proposital), é outro:
+  `{versao,cnpj,tipo:"estoque",dados:{idProduto,sku,nome,saldo}}` — um produto por chamada
+  (objeto `dados`, não array), sem `evento`/`data_hora` na raiz, e **sem** `saldo_anterior`,
+  `tipo_movimento`, `deposito_id`, `deposito_nome` nem `observacao` — nenhum desses campos
+  existe de verdade no aviso, só na doc. `cnpj` vem no payload (não documentado) mas não é
+  usado — a empresa já é resolvida pela URL cadastrada (`?empresa=`). **Consequência**: até a
+  correção, todo aviso real caía no ramo de "payload inesperado" (só logado, nunca salvo) — o
+  endpoint respondia 200 certinho (não gerou risco de desativação), mas não funcionava de fato.
+  Nenhum dado foi perdido (não existia nada salvo ainda). O código agora aceita as duas formas
+  (a documentada e a real), por segurança, caso a Olist volte a mudar. O saldo novo continua
+  vindo pronto no aviso — **não precisa de GET de volta na Olist** pra esse tópico.
 - **Sem autenticidade documentada pela Olist** (nenhuma assinatura/HMAC/token no payload) — a
   defesa é um token secreto nosso (`WEBHOOK_ESTOQUE_SECRET`) na própria URL cadastrada no
   painel, checado antes de processar.
@@ -436,19 +446,19 @@ recente por produto em `estoque_saldo_webhook` (upsert por `empresa,produto_id`)
 - **`estoque_saldo_webhook` ainda não é lida por nenhuma tela** — é só o alicerce do cache de
   saldo com TTL curto proposto (§6.3 do plano); decidir se/quando o relatório de Estoque passa
   a consumir isso é uma etapa separada, deliberadamente não feita ainda.
-- **O campo `saldo` do payload não é claramente físico nem disponível — a doc não diz**
-  (pergunta do Rafael, 2026-12-01). A página oficial só define `saldo` como "saldo atual após
-  a alteração" e `saldo_anterior` como "saldo antes da alteração", sem mencionar `reservado`
-  nem dizer se é físico ou disponível. Também não diz se `saldo` é só do `deposito_id` daquele
-  evento ou o total da conta — como os dois campos vêm juntos no mesmo objeto, o mais provável
-  é que seja só daquele depósito, mas isso é inferência, não confirmado pela doc. A doc V2 de
-  polling (`produto.obter.estoque.php`) define os três conceitos separados (`saldo`,
-  `saldoReservado`, `depositos[].deposito.saldo`/`desconsiderar`), mas isso não resolve o que o
-  webhook manda. **Por isso `estoque_saldo_webhook` tem que ser tratado só como log bruto, sem
-  significado confirmado**, até validar com um movimento real: disparar uma alteração de
-  estoque conhecida e comparar o `saldo` recebido contra o resultado de `GET /estoque` (v3,
-  físico/reservado/disponível) pro mesmo produto/depósito no mesmo momento. Nunca usar esse
-  valor em nada visível ao usuário antes dessa validação.
+- **Validado parcialmente com movimento real (2026-12-01)**: Rafael fez uma entrada de 1 unidade
+  no produto PAPIC15120250 (Painel de Pinus FJ Clear) pra testar. O webhook chegou com
+  `saldo:6` (payload real, sem `deposito_id` — ver item acima). Consultando `GET /estoque` (v3)
+  ao vivo pro mesmo produto logo em seguida: `saldo:6, reservado:0, disponivel:6`, com um único
+  depósito ("2. Depósito") concentrando os 6 (os outros 3 zerados). **O valor bate**, mas esse
+  caso específico não resolve a ambiguidade físico-vs-disponível nem depósito-vs-total: como
+  `reservado=0`, físico e disponível são o mesmo número aqui, e como só um depósito tem saldo,
+  "aquele depósito" e "o total da conta" também coincidem. Validação real, mas inconclusiva —
+  só um produto com algo reservado (físico ≠ disponível) e/ou saldo espalhado em mais de um
+  depósito resolveria de vez. Segue valendo o cuidado de tratar `estoque_saldo_webhook` como
+  log bruto (sem significado 100% confirmado) até esse segundo teste acontecer — mas o payload
+  real não traz `deposito_id` mesmo (ver item acima), então essa pergunta específica (de qual
+  depósito) pode nunca ter resposta por esse canal.
 - **IDs dos depósitos (pra interpretar o `deposito_id` do webhook)** — a tela da Tiny não
   mostra o ID (confirmado pelo Rafael, 2026-12-01), e o endpoint V2 de estoque por produto
   também não devolve ID, só nome/desconsiderar — achado via `GET /public-api/v3/depositos`
@@ -463,9 +473,11 @@ recente por produto em `estoque_saldo_webhook` (upsert por `empresa,produto_id`)
     desconsiderados). **Diferença importante pra TF**: tem DOIS depósitos que contam (Loja +
     Depósito), não um só como a Rampa — reconstruir o disponível da TF a partir de eventos do
     webhook exigiria somar os dois, nunca olhar só um.
-- Testado localmente (`vercel dev`, token certo/errado, payload de exemplo) — pendente:
-  publicar o deploy, criar a env var em produção e cadastrar a URL no painel da Olist (só
-  conta Rampa por enquanto — não confirmado se a TF tem a mesma extensão disponível).
+- **Publicado em produção (2026-12-01)**: deploy feito, `WEBHOOK_ESTOQUE_SECRET` criado no
+  ambiente da Vercel, URL cadastrada e toggle ligado no painel da Olist (só conta Rampa por
+  enquanto — não confirmado se a TF tem a mesma extensão disponível). Testado localmente antes
+  (`vercel dev`, token certo/errado, payload de exemplo) e depois corrigido/revalidado com o
+  payload real de produção (ver item do formato do payload, acima).
 
 ### Página perdida por rate-limit da Olist virava estoque zerado, sem erro nenhum (corrigido, 2026-11-23)
 `buscarEstoqueTodos` e `buscarComprasPendentes` paginam `GET /public-api/v3/estoque` e

@@ -161,20 +161,31 @@ async function marcarSyncOrdensCompra(empresa, erro, totalSincronizado) {
 
 // Webhook "Notificações de lançamentos de estoque" da extensão Webhooks da
 // Olist (ver docs/plano-otimizacao-arquitetura.md §6.1 e CLAUDE.md, Fase 3).
-// Confirmado ao vivo na documentação oficial (api-docs.erp.olist.com,
-// 2026-12-01): o payload já traz evento="atualizacao_estoque", data_hora e
-// produtos[] com {id, sku, nome, saldo, saldo_anterior, tipo_movimento,
-// deposito_id, deposito_nome, observacao} — ou seja, o saldo novo já vem no
-// próprio aviso, sem precisar fazer um GET de volta na Olist pra esse tópico
-// (a suposição anterior, de que sempre seria preciso buscar o dado completo,
-// valia pra outros tópicos — não pra este). Grava só o saldo mais recente por
-// produto (upsert, não um log histórico) — ainda não é lido por nenhuma tela;
-// é o alicerce do cache de saldo com TTL curto proposto em §6.3, a decisão de
-// consumir isso no relatório de Estoque fica pra depois.
+//
+// **A documentação oficial (api-docs.erp.olist.com) estava errada** — achado
+// ao vivo em produção em 2026-12-01, com avisos reais já chegando desde que a
+// URL foi cadastrada no painel: o payload de verdade é
+// `{versao, cnpj, tipo:"estoque", dados:{idProduto, sku, nome, saldo}}` — um
+// produto por chamada (objeto `dados`, não array `produtos[]`), sem
+// `evento`/`data_hora` no nível raiz, e sem `saldo_anterior`/`tipo_movimento`/
+// `deposito_id`/`deposito_nome`/`observacao` — nenhum desses campos existe no
+// payload real, só no doc. `cnpj` vem no payload (não documentado) mas ainda
+// não é usado pra nada (a empresa já vem da URL cadastrada, `?empresa=`).
+// Antes desta correção, todo aviso real caía no ramo "payload inesperado" e
+// era só logado, nunca salvo — nenhum dado foi perdido (não existia dado
+// salvo ainda), mas o endpoint não funcionava de fato. Aceita as duas formas
+// (a documentada e a real) por segurança, caso a Olist mude de novo.
+// Grava só o saldo mais recente por produto (upsert, não um log histórico) —
+// ainda não é lido por nenhuma tela; é o alicerce do cache de saldo com TTL
+// curto proposto em §6.3, a decisão de consumir isso no relatório de Estoque
+// fica pra depois. Segue sem responder a pergunta físico vs. disponível vs.
+// depósito — o payload real tem MENOS campos que o documentado, então essa
+// dúvida continua em aberto (ver CLAUDE.md).
 async function salvarSaldoWebhook(empresa, produtos) {
-  if (!produtos.length) return;
-  const payload = JSON.stringify(produtos.map(p => ({
-    empresa, produto_id: p.id, sku: p.sku || null, nome: p.nome || null,
+  const validos = produtos.filter(p => p.idProduto ?? p.id);
+  if (!validos.length) return;
+  const payload = JSON.stringify(validos.map(p => ({
+    empresa, produto_id: p.idProduto ?? p.id, sku: p.sku || null, nome: p.nome || null,
     saldo: p.saldo ?? null, saldo_anterior: p.saldo_anterior ?? null,
     tipo_movimento: p.tipo_movimento || null, deposito_id: p.deposito_id ?? null,
     deposito_nome: p.deposito_nome || null, observacao: p.observacao || null,
@@ -204,9 +215,17 @@ module.exports = async (req, res) => {
     const empresaWebhook = String(req.query.empresa || "rampa").toLowerCase();
     try {
       const corpo = typeof req.body === "string" ? parseJSON(req.body) : (req.body || {});
-      const produtos = Array.isArray(corpo.produtos) ? corpo.produtos : [];
-      if (corpo.evento === "atualizacao_estoque" && produtos.length) {
-        await salvarSaldoWebhook(empresaWebhook, produtos.map(p => ({ ...p, dataHoraEvento: corpo.data_hora })));
+      // Formato real visto em produção (2026-12-01): {tipo:"estoque", dados:{...}}
+      // um produto por chamada — diferente do formato documentado
+      // {evento:"atualizacao_estoque", produtos:[...]}. Aceita os dois.
+      let produtos = [];
+      if (Array.isArray(corpo.produtos)) {
+        produtos = corpo.produtos.map(p => ({ ...p, dataHoraEvento: corpo.data_hora }));
+      } else if (corpo.dados && typeof corpo.dados === "object") {
+        produtos = [corpo.dados];
+      }
+      if (produtos.length) {
+        await salvarSaldoWebhook(empresaWebhook, produtos);
       } else {
         console.error(`[webhook-estoque] payload inesperado (empresa=${empresaWebhook}):`, JSON.stringify(corpo).slice(0, 500));
       }

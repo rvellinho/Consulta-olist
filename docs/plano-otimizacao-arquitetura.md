@@ -350,28 +350,41 @@ enviado ao GitHub)**
   §7) não antecipa nem substitui nada desta fase — ela resolveu a *fonte da lista* de notas de
   receita/CMV, não o título cru de contas a pagar/receber, que continua exatamente como estava.
 
-**Fase 3 — endpoint construído e testado localmente (2026-12-01), falta só publicar e
-cadastrar a URL na Olist**
+**Fase 3 — piloto de estoque publicado e em produção (2026-12-01); bug do formato do
+payload achado e corrigido no mesmo dia, com movimento real validando o fix**
 - ✅ Confirmado ao vivo: a extensão "Webhooks" está instalada, grátis, e disponível na conta
   Rampa — não é bloqueio de plano (ver seção 6.1).
-- ✅ **Construído**: `?acao=webhook-estoque` dentro de `api/estoque.js` (sem arquivo novo, já
-  estamos no teto de 12 funções do Hobby). Lido ao vivo a documentação oficial da Olist nesta
-  data (`api-docs.erp.olist.com/api-v2/webhooks/atualizacao-estoque`) pra confirmar o payload
-  exato antes de codificar — **corrige uma suposição anterior**: o aviso de estoque já traz o
-  saldo novo e o anterior por produto (`produtos[].{id,sku,nome,saldo,saldo_anterior,
-  tipo_movimento,deposito_id,deposito_nome,observacao}`), não é preciso fazer um GET de volta
-  na Olist pra esse tópico específico (a ideia de "buscar o dado completo" valia pra outros
-  tópicos, não pra este).
-  - Grava o saldo mais recente por produto numa tabela nova (`estoque_saldo_webhook`, upsert
-    por `empresa,produto_id`) — ainda não é lida por nenhuma tela; é o alicerce do cache de
-    saldo com TTL curto da seção 6.3, não a integração em si. Decidir se/quando o relatório de
-    Estoque passa a ler daqui fica pra depois, deliberadamente fora do escopo desta entrega.
-  - **Pendência real levantada pelo Rafael (2026-12-01): não está confirmado se `saldo` é
-    físico ou disponível, nem se é só do depósito do evento ou o total da conta** — a doc
-    oficial do webhook não define isso (só diz "saldo atual após a alteração"), e não tem
-    `reservado` no payload. Até validar isso com um movimento real (comparando contra
-    `GET /estoque` v3 pro mesmo produto/depósito), `estoque_saldo_webhook` é só log bruto —
-    mais um motivo pra não ligar isso no relatório de Estoque ainda.
+- ✅ **Construído, publicado e cadastrado**: `?acao=webhook-estoque` dentro de `api/estoque.js`
+  (sem arquivo novo, já estamos no teto de 12 funções do Hobby). Deploy feito,
+  `WEBHOOK_ESTOQUE_SECRET` criado em produção na Vercel, URL cadastrada e toggle "lançamentos de
+  estoque" ligado no painel da Olist (conta Rampa).
+- ⚠️ **A documentação oficial da Olist sobre o payload estava errada — achado em produção no
+  mesmo dia da publicação.** O código original seguiu a doc lida ao vivo
+  (`api-docs.erp.olist.com/api-v2/webhooks/atualizacao-estoque`):
+  `produtos[].{id,sku,nome,saldo,saldo_anterior,tipo_movimento,deposito_id,deposito_nome,
+  observacao}`. O payload real, visto em avisos genuínos já chegando desde o cadastro da URL
+  (antes mesmo de qualquer teste proposital), é bem mais simples:
+  `{versao,cnpj,tipo:"estoque",dados:{idProduto,sku,nome,saldo}}` — um produto por chamada
+  (objeto, não array), sem `evento`/`data_hora`, e **sem** `saldo_anterior`, `tipo_movimento`,
+  `deposito_id`, `deposito_nome` nem `observacao` (nenhum existe de verdade). Até a correção,
+  todo aviso real caía no ramo de "payload inesperado" — só logado, nunca salvo (sem risco de
+  desativação, já que sempre respondia 200; mas o endpoint não funcionava de fato). Nenhum dado
+  foi perdido (não existia nada salvo ainda). **Corrigido no mesmo dia**: o parser agora aceita
+  as duas formas (documentada e real). O saldo novo continua vindo pronto no aviso — segue sem
+  precisar de GET de volta na Olist pra esse tópico.
+  - Grava o saldo mais recente por produto numa tabela (`estoque_saldo_webhook`, upsert por
+    `empresa,produto_id`) — ainda não é lida por nenhuma tela; é o alicerce do cache de saldo
+    com TTL curto da seção 6.3, não a integração em si. Decidir se/quando o relatório de Estoque
+    passa a ler daqui fica pra depois, deliberadamente fora do escopo desta entrega.
+  - **Validado parcialmente com movimento real (2026-12-01)**: Rafael fez uma entrada de 1
+    unidade de propósito (produto PAPIC15120250) — webhook chegou com `saldo:6`, e um `GET
+    /estoque` v3 ao vivo logo depois confirmou `saldo:6, reservado:0, disponivel:6` (um único
+    depósito concentrando tudo). Bate, mas não resolve físico-vs-disponível nem
+    depósito-vs-total, porque nesse caso os dois pares coincidem (nada reservado, um só
+    depósito com saldo). O payload real também **não traz `deposito_id`** (diferente da doc) —
+    então essa pergunta específica pode nunca ter resposta por esse canal. Só um produto com
+    algo reservado e/ou saldo em mais de um depósito resolveria de vez. `estoque_saldo_webhook`
+    segue tratada como log bruto até lá.
   - **Sem mecanismo de autenticidade documentado pela Olist** (nenhuma das duas páginas oficiais
     menciona assinatura/HMAC/token) — a defesa é nossa: a URL cadastrada no painel carrega um
     token secreto próprio por query string (`WEBHOOK_ESTOQUE_SECRET`), checado antes de
@@ -381,11 +394,10 @@ cadastrar a URL na Olist**
     automática após 20 falhas (aquele número vinha só da pesquisa trazida pelo Rafael, não da
     doc oficial). Por segurança, o endpoint sempre responde 200 rápido e nunca deixa um erro
     interno virar status de falha (evita qualquer um dos dois cenários de retentativa).
-  - Testado localmente (`vercel dev`, token certo/errado, payload de exemplo) — grava e lê de
-    volta certinho; linha de teste removida depois.
-  - **Falta**: publicar o deploy, criar `WEBHOOK_ESTOQUE_SECRET` no ambiente de produção da
-    Vercel, e cadastrar a URL (com o token) no toggle "lançamentos de estoque" no painel da
-    Olist — as três coisas pendentes de confirmação do Rafael antes de executar.
+  - **Lição**: a mesma categoria de "doc oficial não bate com o comportamento real" que já
+    apareceu várias vezes com a API v2/v3 da Olist (ver CLAUDE.md) também vale pra doc de
+    webhooks — mesmo lendo a doc ao vivo antes de codificar, só um teste com tráfego real (ou
+    um movimento provocado de propósito) confirma de fato o formato.
 - Pilotando só no tópico de estoque primeiro (maior ganho, e é o que o CMV/relatório de Estoque
   mais usa) antes de ligar os outros 3 tópicos (vendas, pedidos enviados, notas fiscais).
 - **Próximo tópico candidato, depois do piloto de estoque validado: "notas fiscais autorizadas"**
