@@ -380,17 +380,14 @@
   <!-- ABA RELATÓRIOS -->
   <div id="aba-relatorios" class="hidden">
     <div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:12px;align-items:flex-end;">
-      <div class="fg-sm" style="min-width:150px;">
-        <label>Data inicial</label>
-        <input type="date" id="rel-data-inicial" />
+      <div class="fg-sm" style="width:90px;">
+        <label>Ano</label>
+        <input type="number" id="rel-ano" onchange="buscarRelatorioDoCache()" />
       </div>
-      <div class="fg-sm" style="min-width:150px;">
-        <label>Data final</label>
-        <input type="date" id="rel-data-final" />
+      <div class="fg-sm" style="width:150px;">
+        <label>Mês</label>
+        <select id="rel-mes" onchange="buscarRelatorioDoCache()"></select>
       </div>
-      <button class="btn-sec" onclick="definirPeriodoMesAtual()">Mês atual</button>
-      <button class="btn-sec" onclick="definirPeriodoMesAnterior()">Mês anterior</button>
-      <button class="btn-primary" id="btn-gerar-relatorio" onclick="buscarRelatorioDoCache()">🔍 Buscar</button>
     </div>
     <p id="rel-status-cache" style="font-size:12px;color:var(--mt);margin-bottom:12px;"></p>
     <div id="estado-relatorios" class="hidden">
@@ -1150,7 +1147,7 @@ function mudarAba(aba){
   el("tab-financeiro").classList.toggle("active",aba==="financeiro-dre"||aba==="cmv-paralelo"||aba==="impostos");
   el("tela-app").classList.toggle("app-wide",aba==="relatorios");
   if(aba==="usuarios")carregarUsuarios();
-  if(aba==="relatorios")inicializarDatasRelatorio();
+  if(aba==="relatorios"){ inicializarFiltrosRelatorio(); buscarRelatorioDoCache(); }
   if(aba==="estoque")carregarInfoCatalogoEstoque();
   if(aba==="financeiro-dre"){ inicializarFiltrosFinanceiro(); carregarDRE(); }
   if(aba==="cmv-paralelo"){ inicializarFiltrosCmvParalelo(); carregarCmvParalelo(); }
@@ -1227,27 +1224,15 @@ function abrirModalContatosPropostas(){
 }
 function fecharModalCP(e){ if(e.target===el("modal-cp-overlay"))el("modal-cp-overlay").classList.add("hidden"); }
 
-function inicializarDatasRelatorio(){
-  if(el("rel-data-inicial").value)return;
-  definirPeriodoMesAtual();
-  buscarRelatorioDoCache();
-}
-
-function definirPeriodoMesAtual(){
-  const hoje=new Date();
-  const primeiroDia=new Date(hoje.getFullYear(),hoje.getMonth(),1);
-  const fmt=d=>d.toISOString().slice(0,10);
-  el("rel-data-inicial").value=fmt(primeiroDia);
-  el("rel-data-final").value=fmt(hoje);
-}
-
-function definirPeriodoMesAnterior(){
-  const hoje=new Date();
-  const primeiroDia=new Date(hoje.getFullYear(),hoje.getMonth()-1,1);
-  const ultimoDia=new Date(hoje.getFullYear(),hoje.getMonth(),0);
-  const fmt=d=>d.toISOString().slice(0,10);
-  el("rel-data-inicial").value=fmt(primeiroDia);
-  el("rel-data-final").value=fmt(ultimoDia);
+function inicializarFiltrosRelatorio(){
+  if(!el("rel-mes").options.length){
+    el("rel-mes").innerHTML = MESES_NOME.map((nome,i)=>`<option value="${i+1}">${nome}</option>`).join("");
+  }
+  if(!el("rel-ano").value){
+    const hoje=new Date();
+    el("rel-ano").value = hoje.getFullYear();
+    el("rel-mes").value = hoje.getMonth()+1;
+  }
 }
 
 // CLIENTES
@@ -1911,12 +1896,12 @@ function formatarDataHora(iso) {
 
 // ── Leitura rápida (do Supabase, sem tocar na Olist) ─────────────────────
 async function buscarRelatorioDoCache() {
-  const dataInicialIso = el("rel-data-inicial").value;
-  const dataFinalIso = el("rel-data-final").value;
-  if (!dataInicialIso || !dataFinalIso) {
-    alert("Selecione a data inicial e a data final.");
-    return;
-  }
+  const ano = parseInt(el("rel-ano").value, 10);
+  const mes = parseInt(el("rel-mes").value, 10);
+  if (!ano || !mes) return;
+  const fmt = d => d.toISOString().slice(0, 10);
+  const dataInicialIso = fmt(new Date(ano, mes - 1, 1));
+  const dataFinalIso = fmt(new Date(ano, mes, 0));
   const dataInicial = paraDataBR(dataInicialIso);
   const dataFinal = paraDataBR(dataFinalIso);
 
@@ -1989,7 +1974,8 @@ async function atualizarDadosOlist() {
         </div>
       </div>
     </div>`);
-  el("btn-gerar-relatorio").disabled = true;
+  el("rel-ano").disabled = true;
+  el("rel-mes").disabled = true;
   el("btn-atualizar-olist").disabled = true;
   const inicio = Date.now();
 
@@ -2129,7 +2115,8 @@ async function atualizarDadosOlist() {
     el("estado-relatorios").classList.remove("hidden");
     el("msg-relatorios").textContent = "Erro: " + e.message;
   } finally {
-    el("btn-gerar-relatorio").disabled = false;
+    el("rel-ano").disabled = false;
+    el("rel-mes").disabled = false;
     el("btn-atualizar-olist").disabled = false;
   }
 }
@@ -2144,14 +2131,22 @@ const SEGMENTOS_RESPONSAVEL = [
 
 function renderTabelaRelatorios(notasVenda, totalDevolucoes, devolucoesPorVendedor, notasServico, notasRepresentacao, dataInicialIso, dataFinalIso) {
   const dias = [];
+  // dia-da-semana de cada label (0=domingo...6=sábado) — guardado à parte pra
+  // poder esconder a LINHA de sábado/domingo na tabela sem deixar de somar o
+  // dia nos totais (se algum dia cair sábado/domingo e tiver venda de verdade,
+  // ex: Loja, ela continua contando no Total Bruto/Geral).
+  const diaSemanaPorLabel = {};
   const cursor = new Date(dataInicialIso + "T00:00:00");
   const fim = new Date(dataFinalIso + "T00:00:00");
   while (cursor <= fim) {
     const dd = String(cursor.getDate()).padStart(2, "0");
     const mm = String(cursor.getMonth() + 1).padStart(2, "0");
-    dias.push(`${dd}/${mm}`);
+    const label = `${dd}/${mm}`;
+    dias.push(label);
+    diaSemanaPorLabel[label] = cursor.getDay();
     cursor.setDate(cursor.getDate() + 1);
   }
+  const diasUteis = dias.filter(d => diaSemanaPorLabel[d] !== 0 && diaSemanaPorLabel[d] !== 6);
 
   const responsaveisAtivos = new Set([
     ...notasVenda.map(n => n.vendedor),
@@ -2235,7 +2230,7 @@ function renderTabelaRelatorios(notasVenda, totalDevolucoes, devolucoesPorVended
       ${colunas.map(c => `<th style="${thBase}text-align:right;">${c.nome}</th>`).join("")}
     </tr>`;
 
-  let linhas = dias.map(d => {
+  let linhas = diasUteis.map(d => {
     const totalLinha = [...responsaveisAtivos].reduce((s, v) => s + matriz[d][v], 0);
     return `<tr style="border-bottom:1px solid var(--br);">
       <td style="padding:10px 12px;font-size:13px;${tdSticky}">${d}</td>

@@ -991,6 +991,32 @@ confirmar que a nova coleta veio não-vazia (ou comparar contagem antes de troca
 (não eliminado) em 2026-11-23** pela revalidação de situação abaixo, que pelo menos detecta e
 limpa um buraco desse tipo na janela dos últimos 45 dias — fora dela, o risco continua.
 
+### Seletor de período trocado pra ano/mês cheio, igual o DRE (2026-12-01)
+Antes, a aba Relatórios tinha dois campos de data livre (`rel-data-inicial`/`rel-data-final`,
+default "mês atual, dia 1 até hoje") + botão "Buscar" manual. Pedido do Rafael: usar o mesmo
+padrão do DRE (ano número + mês `<select>`, sempre o mês inteiro, recarregando sozinho ao entrar
+na aba ou trocar ano/mês — sem botão). `buscarRelatorioDoCache` agora calcula o 1º e o último dia
+do mês escolhido em vez de ler os inputs de data; `inicializarFiltrosRelatorio` substitui
+`inicializarDatasRelatorio`/`definirPeriodoMesAtual`/`definirPeriodoMesAnterior` (removidas).
+
+### Bug: buraco de setembro (14-15/09) achado pelo mesmo padrão de delete-then-insert não
+atômico — fora da janela de revalidação de 45 dias (achado e corrigido, 2026-12-01)
+Rafael reportou "números de setembro não fecham, entre os dias 11 e 16". Confirmado comparando
+`relatorio_cache` contra a Tiny ao vivo: tipo `produto` tinha os dias 14 e 15/09/2026 totalmente
+ausentes (19 notas reais, R$90.961,99) e `representação` também (3 pedidos, R$28.128,40) — mesma
+causa-raiz já documentada acima (delete-then-insert não atômico, provavelmente uma coleta que
+falhou no meio entre setembro e o momento da descoberta). **Diferença desta vez**: setembro já
+estava fora da janela de 45 dias da revalidação de situação (hoje é 01/12, ~77 dias depois) —
+essa revalidação só detecta nota que deixou de ser válida, nunca repõe uma que nunca chegou a ser
+salva, então nem ela pega esse tipo de buraco fora da própria janela. **Corrigido**: recoletados
+os dois dias manualmente (mesma lógica de `atualizarDadosOlist`, rodada via script isolado contra
+`vercel dev` local, escopo estreito de só 14-15/09 pra não arriscar nada fora da janela). Os
+outros dias "vazios" do mês (5,6,7,12,13,19,20,26,27) são fins de semana + feriado de 7 de
+setembro — confirmado contra o calendário, não são buraco. **Risco que permanece inalterado**: o
+padrão delete-then-insert em si continua sem correção definitiva (ver bug acima) — qualquer
+período fora da janela de 45 dias de revalidação que sofra uma falha de coleta no meio fica
+invisível até alguém notar o número errado e pedir pra conferir, como aconteceu aqui.
+
 ### Bug: 12 pedidos de representação de outubro faltando no cache (achado e corrigido, 2026-11-23)
 Mesma causa-raiz do bug acima (buraco por delete-then-insert não atômico), mas no tipo
 `representação`, achado de um jeito diferente: o Rafael mandou a lista de vendas de representação
