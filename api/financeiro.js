@@ -909,6 +909,87 @@ async function listarIdsContasPagar(accessToken, dataIni, dataFim) {
   return ids;
 }
 
+// --- espelho local de contas a pagar/receber (Fase 2 do plano de otimização)
+//
+// Hoje EXISTEM DUAS rotinas independentes buscando o detalhe do MESMO título
+// de contas a pagar (`GET /contas-pagar/{id}`), sem nenhuma saber da outra: o
+// loop principal deste sync (abaixo) e `sincronizarImpostosTitulos` — rodam
+// em crons separados no mesmo dia (vercel.json: 40min de diferença pra
+// Rampa) e cada um relê o título do zero. Este cache resolve isso: a
+// primeira chamada a buscar um título (de qualquer uma das duas rotinas)
+// grava a resposta crua em `olist_contas_pagar`/`olist_contas_receber`; a
+// segunda, se vier dentro de FRESCOR_MIRROR_CONTAS_MS, usa o espelho em vez
+// de bater na Olist de novo. `raw` guarda a resposta inteira sem
+// reinterpretar nada — por isso nenhuma lógica de classificação (regime
+// caixa/competência, 5.01/5.02, Impostos) precisa mudar: ela recebe o mesmo
+// formato de objeto, venha ele do cache ou da Olist ao vivo.
+//
+// Isso NÃO elimina chamada nenhuma à Olist pra sempre — um espelho nunca
+// atualizado ficaria incorreto (categoria/situação mudam na Tiny). O ganho
+// real é não bater duas vezes no mesmo título dentro de uma janela curta.
+const FRESCOR_MIRROR_CONTAS_MS = 12 * 60 * 60 * 1000; // 12h — cobre a folga entre
+// os dois crons do mesmo dia (sync-diario/impostos-sync) e qualquer
+// reexecução manual, sem deixar uma reclassificação ficar velha por muito
+// tempo quando o título volta a ser reexaminado (5 dias/3 dias, já existente
+// nos respectivos mecanismos de catch-up/frescor de cada rotina).
+
+async function buscarEspelhoConta(tabela, empresa, id) {
+  const r = await httpsRequest("GET", supaHost(),
+    `/rest/v1/${tabela}?empresa=eq.${empresa}&id=eq.${id}&select=raw,atualizado_em`,
+    null, supaHeaders);
+  const linhas = parseJSON(r.text);
+  return Array.isArray(linhas) ? linhas[0] || null : null;
+}
+
+async function upsertEspelhoConta(tabela, empresa, id, d, colunasExtra) {
+  const payload = JSON.stringify([{
+    empresa, id, raw: d, atualizado_em: new Date().toISOString(), ...colunasExtra,
+  }]);
+  await httpsRequest("POST", supaHost(), `/rest/v1/${tabela}?on_conflict=empresa,id`, payload,
+    { ...supaHeaders, "Content-Length": Buffer.byteLength(payload), Prefer: "resolution=merge-duplicates,return=minimal" });
+}
+
+async function obterDetalheContaPagar(empresa, id, accessToken) {
+  const existente = await buscarEspelhoConta("olist_contas_pagar", empresa, id);
+  if (existente && (Date.now() - new Date(existente.atualizado_em).getTime()) < FRESCOR_MIRROR_CONTAS_MS) {
+    return existente.raw; // objeto idêntico ao que a Olist devolveria
+  }
+  const rd = await httpsRequest("GET", "api.tiny.com.br", `/public-api/v3/contas-pagar/${id}`, null, { Authorization: "Bearer " + accessToken });
+  if (rd.status !== 200) throw new Error(`contas-pagar/${id}: HTTP ${rd.status} - ${rd.text.slice(0, 200)}`);
+  const d = parseJSON(rd.text);
+  await upsertEspelhoConta("olist_contas_pagar", empresa, id, d, {
+    categoria_id: d.categoria?.id ?? null, contato_id: d.contato?.id ?? null, contato_nome: d.contato?.nome || null,
+    historico: d.historico || null, numero_documento: d.numeroDocumento || null,
+    data: d.data || null, data_vencimento: d.dataVencimento || null,
+    data_competencia: d.dataCompetencia || null, data_liquidacao: d.dataLiquidacao || null,
+    valor: d.valor ?? null, valor_pago: d.valorPago ?? null, situacao: d.situacao || null,
+  });
+  return d;
+}
+
+async function obterDetalheContaReceber(empresa, id, accessToken) {
+  const existente = await buscarEspelhoConta("olist_contas_receber", empresa, id);
+  if (existente && (Date.now() - new Date(existente.atualizado_em).getTime()) < FRESCOR_MIRROR_CONTAS_MS) {
+    return existente.raw;
+  }
+  const rd = await httpsRequest("GET", "api.tiny.com.br", `/public-api/v3/contas-receber/${id}`, null, { Authorization: "Bearer " + accessToken });
+  if (rd.status !== 200) throw new Error(`contas-receber/${id}: HTTP ${rd.status} - ${rd.text.slice(0, 200)}`);
+  const d = parseJSON(rd.text);
+  // Payload de contas-receber confirmado ao vivo em 2026-12-01 (nunca tinha
+  // sido chamado neste projeto até então): `cliente` no lugar de `contato`
+  // (que é o nome usado em contas-pagar), mais um campo `saldo` que pagar
+  // não tem. Nunca assumir shape sem testar — mesma lição do dia (webhook de
+  // estoque, formato documentado ≠ formato real).
+  await upsertEspelhoConta("olist_contas_receber", empresa, id, d, {
+    categoria_id: d.categoria?.id ?? null, cliente_id: d.cliente?.id ?? null, cliente_nome: d.cliente?.nome || null,
+    historico: d.historico || null, numero_documento: d.numeroDocumento || null,
+    data: d.data || null, data_vencimento: d.dataVencimento || null,
+    data_competencia: d.dataCompetencia || null, data_liquidacao: d.dataLiquidacao || null,
+    valor: d.valor ?? null, valor_pago: d.valorPago ?? null, saldo: d.saldo ?? null, situacao: d.situacao || null,
+  });
+  return d;
+}
+
 // --- receita de Venda Interna (grupo 1.01) direto da nota fiscal, não do
 // título de contas a receber (decisão do Rafael, 2026-11-23; generalizada
 // pras duas empresas em 2026-11-24 — "qualquer ajuste que tenhamos feito na
@@ -1285,6 +1366,20 @@ async function executarSyncDiario(req, res) {
     // ficaria preso lá pra sempre.
     while (filaReceita.length > 0 && (Date.now() - inicioExecucao) < ORCAMENTO_TOTAL_MS) {
       const item = filaReceita.shift();
+      // Popula o espelho `olist_contas_receber` (Fase 2 do plano de
+      // otimização) — sem consumidor no DRE ainda (receita vem das notas
+      // fiscais, não daqui), só a base pra um relatório futuro, mesmo
+      // espírito de `olist_vendedores` na Fase 1. Nunca deve impedir a
+      // limpeza abaixo (que já é garantida hoje) de rodar — por isso num
+      // try/catch próprio, só logando. `sleep(PACE_MS)` é novo aqui: antes
+      // este loop nunca batia na Olist (só `excluirMensal`, direto no
+      // Supabase), agora bate uma vez por título.
+      try {
+        await obterDetalheContaReceber(empresa, item.id, accessToken);
+        await sleep(PACE_MS);
+      } catch (erroEspelho) {
+        console.error(`[financeiro-sync] erro ao espelhar contas-receber ${item.id}: ${erroEspelho.message}`);
+      }
       try {
         await excluirMensal(empresa, "receber", item.id);
       } catch (erroRede) {
@@ -1306,9 +1401,7 @@ async function executarSyncDiario(req, res) {
       const item = filaPagar.shift();
       await sleep(PACE_MS);
       try {
-        const rd = await httpsRequest("GET", "api.tiny.com.br", `/public-api/v3/contas-pagar/${item.id}`, null, { Authorization: "Bearer " + accessToken });
-        if (rd.status !== 200) throw new Error(`contas-pagar/${item.id}: HTTP ${rd.status} - ${rd.text.slice(0, 200)}`);
-        const d = parseJSON(rd.text);
+        const d = await obterDetalheContaPagar(empresa, item.id, accessToken);
         const catId = d.categoria?.id;
         const cat = catId != null ? categorias[catId] : null;
         if (!(cat && cat.forca_manual)) {
@@ -2155,9 +2248,7 @@ async function sincronizarImpostosTitulos(empresa, accessToken, categorias, data
     await sleep(PACE_MS);
     let d;
     try {
-      const rd = await httpsRequest("GET", "api.tiny.com.br", `/public-api/v3/contas-pagar/${id}`, null, { Authorization: "Bearer " + accessToken });
-      if (rd.status !== 200) throw new Error(`contas-pagar/${id}: HTTP ${rd.status} - ${rd.text.slice(0, 200)}`);
-      d = parseJSON(rd.text);
+      d = await obterDetalheContaPagar(empresa, id, accessToken);
     } catch (erroRede) {
       console.error(`[impostos-sync:${empresa}] erro no título ${id} (tentativa ${tentativas + 1}/${MAX_TENTATIVAS_POR_TITULO}): ${erroRede.message}`);
       await pausaSeBloqueio(erroRede, `contas-pagar ${id}`);

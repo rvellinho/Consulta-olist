@@ -564,6 +564,43 @@ Olist seguindo como única fonte de ESCRITA, nunca de leitura recorrente.
 - **Fases 2-5 do plano** (contas a pagar/receber, notas fiscais, webhooks, estoque com TTL cache,
   caixa/extrato bancário) ficam pra depois — ver `docs/plano-otimizacao-arquitetura.md`.
 
+### Fase 2 do plano de otimização: espelho de contas a pagar/receber + cache compartilhado — 2026-12-01
+Problema real que motivou esta fase: existiam DUAS rotinas independentes buscando o detalhe do
+MESMO título de contas a pagar (`GET /public-api/v3/contas-pagar/{id}`) sem nenhuma saber da
+outra — o loop principal do sync diário (`filaPagar`) e o catalogador de Impostos
+(`sincronizarImpostosTitulos`), rodando em crons só 40min de diferença. Contas a receber nunca
+tinha o detalhe buscado (só a listagem de IDs, pra limpeza — a receita já vem de nota fiscal
+desde 2026-11-24).
+
+- **2 tabelas novas** (`olist_contas_pagar`, `olist_contas_receber`, RLS ligado sem policy):
+  guardam a resposta `raw` (jsonb, sem reinterpretar nada) de cada título já buscado, mais
+  colunas explícitas pra consulta SQL direta. `id`+`empresa` é a chave.
+- **Cache-aside com frescor de 12h** (`FRESCOR_MIRROR_CONTAS_MS`, `api/financeiro.js`):
+  `obterDetalheContaPagar`/`obterDetalheContaReceber` checam o espelho primeiro — se existe e
+  tem menos de 12h, devolve `existente.raw` (idêntico ao que a Olist devolveria), sem nenhuma
+  chamada à Olist; senão busca ao vivo e upserta. **Não elimina todo tráfego com a Olist** — só a
+  chamada DUPLICADA entre `filaPagar` e o sync de Impostos dentro da janela de 12h (confirmado ao
+  vivo: `atualizado_em` do espelho não mudou numa segunda passada que reusou o cache).
+- **Nenhuma regra de classificação mudou** — os 2 pontos que buscavam o detalhe
+  (`filaPagar`/`sincronizarImpostosTitulos`) só trocaram a chamada direta pelo helper; tudo que
+  lê `d.categoria?.id`/`d.historico`/etc. continua idêntico. Contas a receber ganhou o mesmo
+  espelho (`filaReceita`, antes do `excluirMensal` de sempre) — ainda **sem nenhum consumidor no
+  DRE**, serve de base pra um futuro relatório de contas a receber (mesmo espírito de
+  `olist_vendedores` na Fase 1: espelhado, ainda não usado em nenhuma tela).
+- **Validado contra outubro/2026 Rampa** (mês já conferido manualmente várias vezes): DRE
+  comparado grupo a grupo antes/depois da mudança, batendo exatamente (classificação não mudou,
+  só a origem do `d`). Espelhos confirmados populados (152 pagar, 230 receber).
+- **Efeito colateral do próprio teste, corrigido**: interromper manualmente (via `TaskStop`) uma
+  chamada em andamento do `mesFechamento` deixou `financeiro_mensal` com linhas de CMV
+  deletadas-mas-não-repostas por uma execução; e rodar várias chamadas em paralelo contra o MESMO
+  ciclo (`financeiro_sync_status`) causou uma corrida de leitura-e-escrita que corrompeu o
+  checkpoint (`periodosPagar` virou `null`). **Não é bug do cron de produção** (que nunca roda
+  duas vezes ao mesmo tempo pra mesma empresa) — foi reparado com um reinício limpo (serial, uma
+  chamada por vez) do mesmo ciclo, que resolveu os dois problemas porque toda "execução nova"
+  reconstrói o checkpoint e repopula CMV do zero. **Lição**: nunca rodar chamadas concorrentes
+  contra o mesmo `?acao=sync-diario&...` (mesma empresa/chave) em teste manual — o desenho do
+  checkpoint assume uma única chamada em voo por vez, igual o cron real.
+
 ---
 
 ## Módulo Financeiro (DRE) (`api/financeiro.js` — DRE/CRUD e `?acao=sync-diario` no mesmo arquivo)

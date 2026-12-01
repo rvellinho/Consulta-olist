@@ -171,7 +171,7 @@ Olist", separado das tabelas que são do app em si (`financeiro_*`, `usuarios`, 
 | `estoque_catalogo` → renomear conceitualmente pra "o cadastro completo de produto" | **Já existe, expandir** | Já tem cadastro + elegibilidade + custo. Falta só o saldo em estoque (próxima linha) pra virar o espelho completo de produto. |
 | `olist_estoque_saldo` | **Nova** (ou campo novo em `estoque_catalogo` com timestamp de atualização) | Snapshot da quantidade disponível por produto, atualizado por um sync com TTL curto (ver seção 6), não a cada abertura da aba. |
 | `olist_ordens_compra` (+ itens, em jsonb) | **Implementada (2026-11-27)** | Espelho de TODAS as ordens de compra (qualquer situação), itens embutidos. Substituiu as 2 chamadas live (Estoque + compras do CMV Paralelo) por leitura local nos dois lugares — testado ao vivo (88 Rampa / 72 TF). |
-| `olist_contas_pagar` / `olist_contas_receber` | **Nova** — espelho cru, 1 linha por título | Hoje só existe o resultado já classificado (`financeiro_mensal`). Ter o título cru localmente permite reclassificar/reprocessar o DRE **sem nenhuma chamada à Olist**, e abre caminho pra qualquer relatório futuro de contas a pagar/receber sem depender da Olist. `financeiro_mensal` passaria a ser *derivada* desta tabela, calculada localmente. |
+| `olist_contas_pagar` / `olist_contas_receber` | **Implementada (2026-12-01), escopo reduzido** | Espelho cru, 1 linha por título, usado hoje como **cache-aside de 12h** pras duas rotinas que buscavam o mesmo detalhe em duplicidade (`filaPagar` + Impostos) — não como fonte de onde `financeiro_mensal` é derivada (isso continua vindo da Olist ao vivo, só sem a duplicação). Contas a receber ainda sem consumidor. Derivar `financeiro_mensal` inteiramente do espelho fica pra uma Fase 2b futura, se o ganho justificar o risco. |
 | `olist_notas_fiscais` + `olist_notas_fiscais_itens` | **Expandir o que já existe** (`relatorio_cache` guarda só o cabeçalho) | Cobre **notas de venda, devoluções, serviço, representação e águia** — são os mesmos 5 tipos que `relatorio_cache` já guarda hoje (coluna `tipo`), só falta o item (produto × quantidade × custo), que hoje é buscado ao vivo em 2-3 sincronizações diferentes, cada uma repetindo a mesma chamada à Olist pra uma nota que já foi vista antes. **Ainda válida após 2026-11-27**: a mudança de CMV daquela data só trocou a *fonte da lista* de notas (de listagem live pra `relatorio_cache`) — o *detalhe por item* (`buscarDetalheNotaVendaV2` em `calcularCmvNota`, uma chamada V2 por nota) continua ao vivo, tanto no CMV do DRE quanto no CMV Paralelo. Essa tabela resolveria os dois de uma vez. |
 | `olist_fretes_ctes` (hoje `estoque_fretes_ctes`) | **Já existe, mas estreito** | Hoje só guarda CTe que o sync já conseguiu ligar a uma ordem de compra (pro rateio de frete do CMV Paralelo) — não é um espelho geral de CTe, é um caso particular. Se aparecer outro uso pra CTe além do frete de compra, vale generalizar essa tabela pra guardar toda CTe de entrada, ligada ou não a uma OC, em vez de criar outra tabela nova. |
 | `olist_vendedores` | **Implementada (2026-11-27)** | Cadastro de vendedor da Olist (id, nome). Sincronizada junto com `olist_contatos` (listagem única, 7 vendedores por empresa). **Ainda não consumida** em nenhum relatório — hoje resolve só a disponibilidade do dado; cruzar relatório por `vendedor_id` em vez de nome em texto livre continua como melhoria pendente, não feita nesta fase. |
@@ -343,12 +343,29 @@ enviado ao GitHub)**
 - As três tabelas já valem como pré-requisito de uma futura força de vendas (seção 2.1),
   independente dessa direção avançar ou não.
 
-**Fase 2 — maior esforço, maior ganho estrutural — ainda proposta, sem mudança de escopo**
-- `olist_contas_pagar`/`olist_contas_receber` crus + `financeiro_mensal` passa a ser derivada
-  localmente. Essa é a fase que precisa de validação cuidadosa contra os números já conferidos
-  do DRE antes de trocar a fonte. **Revisado nesta data**: a mudança de CMV de 2026-11-27 (ver
-  §7) não antecipa nem substitui nada desta fase — ela resolveu a *fonte da lista* de notas de
-  receita/CMV, não o título cru de contas a pagar/receber, que continua exatamente como estava.
+**Fase 2 — escopo reduzido e concluído (2026-12-01): cache compartilhado, não a derivação
+completa de `financeiro_mensal`**
+- ✅ **Construído e validado**: `olist_contas_pagar`/`olist_contas_receber` (tabelas novas, RLS
+  sem policy, `raw` jsonb + colunas explícitas). Mas o escopo real entregue é menor que o
+  originalmente proposto aqui — não é "`financeiro_mensal` derivada localmente sem nenhuma
+  chamada à Olist" (isso exigiria reescrever como cada regra de classificação lê o dado, risco
+  maior que o problema concreto encontrado). O que foi feito: um **cache-aside com frescor de
+  12h** (`FRESCOR_MIRROR_CONTAS_MS`, `api/financeiro.js`) atrás de `obterDetalheContaPagar`/
+  `obterDetalheContaReceber`, eliminando a chamada **duplicada** entre `filaPagar` (sync
+  principal) e `sincronizarImpostosTitulos` (catalogador de Impostos) — as duas rotinas que hoje
+  buscam o MESMO `GET /contas-pagar/{id}` sem saber uma da outra, em crons só 40min de diferença.
+  Nenhuma regra de classificação mudou (mesmo objeto `d`, só a origem). Contas a receber ganhou o
+  mesmo espelho, ainda sem nenhum consumidor no DRE (base pra um futuro relatório, mesmo espírito
+  de `olist_vendedores` na Fase 1).
+- **Validado contra outubro/2026 Rampa** (DRE grupo a grupo, antes/depois, idêntico) e contra
+  população real dos espelhos (152 pagar, 230 receber) e não-reconsulta dentro da janela de 12h.
+  Ver CLAUDE.md ("Fase 2 do plano de otimização") pro detalhe completo, inclusive o efeito
+  colateral do próprio processo de teste (chamadas concorrentes contra o mesmo checkpoint) que
+  precisou ser reparado antes de considerar a fase concluída.
+- **Derivar `financeiro_mensal` inteiramente do espelho local, sem nenhuma chamada à Olist**
+  continua como ideia válida, mas não foi essa a entrega — fica como uma possível Fase 2b
+  futura, separada e com seu próprio plano de validação, se o ganho (zero chamada recorrente)
+  justificar o risco de reescrever a leitura de cada regra de classificação.
 
 **Fase 3 — piloto de estoque publicado e em produção (2026-12-01); bug do formato do
 payload achado e corrigido no mesmo dia, com movimento real validando o fix**
