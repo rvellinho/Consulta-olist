@@ -51,7 +51,8 @@ for the same duplicated logic.
   instead of one per product), and pending purchase orders come from `GET /ordem-compra`
   filtered by `situacao`, which already returns each order's line items inline (no
   per-order detail call needed — verified live, see "Erros conhecidos" below). End-to-end:
-  ~3-4s instead of minutes.
+  ~3-4s instead of minutes. **Também contém o receptor do webhook de estoque da Olist**
+  (`?acao=webhook-estoque`, POST) — ver "Webhook de estoque (piloto)" abaixo.
 - **`api/estoque-sync-diario.js`** — Daily cron (see "Rotina diária de estoque" below) that keeps
   `estoque_catalogo` up to date (cadastro + elegibilidade, via `api/_lib/estoque-classificacao.js`)
   — this is the only place that still classifies products one-by-one against Olist v2, since the
@@ -411,6 +412,60 @@ de alguma empresa cresce além do que uma chamada dá conta.
 ---
 
 ## Relatório de Estoque (`api/estoque.js`)
+
+### Webhook de estoque (piloto, 2026-12-01)
+Primeira implementação da Fase 3 de `docs/plano-otimizacao-arquitetura.md` (extensão
+"Webhooks" da Olist, confirmada disponível ao vivo em 2026-11-28 — ver §6.1 do plano).
+`?acao=webhook-estoque` (POST, dentro de `api/estoque.js` pra não estourar o teto de 12
+funções do Hobby) recebe o aviso de "mudou o estoque do produto X" e grava o saldo mais
+recente por produto em `estoque_saldo_webhook` (upsert por `empresa,produto_id`).
+
+- **Payload confirmado ao vivo na doc oficial da Olist antes de codificar** (nunca usar a doc
+  geral de webhooks como se valesse igual pra todo tópico): `produtos[]` já traz
+  `{id,sku,nome,saldo,saldo_anterior,tipo_movimento,deposito_id,deposito_nome,observacao}` —
+  o saldo novo já vem no próprio aviso, **não precisa de GET de volta na Olist** pra esse
+  tópico (diferente do que a doc geral de webhooks sugere pra outros tópicos).
+- **Sem autenticidade documentada pela Olist** (nenhuma assinatura/HMAC/token no payload) — a
+  defesa é um token secreto nosso (`WEBHOOK_ESTOQUE_SECRET`) na própria URL cadastrada no
+  painel, checado antes de processar.
+- **Sempre responde 200 rápido, mesmo em erro interno** (só loga, nunca propaga como falha) —
+  as duas páginas oficiais da Olist discordam sobre o número de retentativas (10x vs 3x) e
+  nenhuma confirma desativação automática após 20 falhas (isso só constava numa pesquisa
+  trazida pelo Rafael, sem fonte oficial) — por segurança, nunca arriscar entrar em qualquer
+  um dos dois cenários de retentativa/desativação por um erro nosso.
+- **`estoque_saldo_webhook` ainda não é lida por nenhuma tela** — é só o alicerce do cache de
+  saldo com TTL curto proposto (§6.3 do plano); decidir se/quando o relatório de Estoque passa
+  a consumir isso é uma etapa separada, deliberadamente não feita ainda.
+- **O campo `saldo` do payload não é claramente físico nem disponível — a doc não diz**
+  (pergunta do Rafael, 2026-12-01). A página oficial só define `saldo` como "saldo atual após
+  a alteração" e `saldo_anterior` como "saldo antes da alteração", sem mencionar `reservado`
+  nem dizer se é físico ou disponível. Também não diz se `saldo` é só do `deposito_id` daquele
+  evento ou o total da conta — como os dois campos vêm juntos no mesmo objeto, o mais provável
+  é que seja só daquele depósito, mas isso é inferência, não confirmado pela doc. A doc V2 de
+  polling (`produto.obter.estoque.php`) define os três conceitos separados (`saldo`,
+  `saldoReservado`, `depositos[].deposito.saldo`/`desconsiderar`), mas isso não resolve o que o
+  webhook manda. **Por isso `estoque_saldo_webhook` tem que ser tratado só como log bruto, sem
+  significado confirmado**, até validar com um movimento real: disparar uma alteração de
+  estoque conhecida e comparar o `saldo` recebido contra o resultado de `GET /estoque` (v3,
+  físico/reservado/disponível) pro mesmo produto/depósito no mesmo momento. Nunca usar esse
+  valor em nada visível ao usuário antes dessa validação.
+- **IDs dos depósitos (pra interpretar o `deposito_id` do webhook)** — a tela da Tiny não
+  mostra o ID (confirmado pelo Rafael, 2026-12-01), e o endpoint V2 de estoque por produto
+  também não devolve ID, só nome/desconsiderar — achado via `GET /public-api/v3/depositos`
+  (V3, não documentado em nenhum lugar deste arquivo até agora):
+  - **Rampa**: `339540272` = "2. Depósito" (padrão, **conta** no saldo) · `361371678` = "3. Em
+    Produção" · `361371701` = "4. Produtos Avariados" · `361371721` = "5. Produtos de Garantia"
+    (os 3 últimos com `desconsideraSaldo=true`, confirmado pelo Rafael olhando a tela — só
+    "2. Depósito" entra no disponível/físico que o relatório de Estoque mostra).
+  - **TF**: `339536753` = "1. Loja" (padrão, **conta**) · `358504386` = "2. Depósito"
+    (**também conta** — `desconsideraSaldo=false` nos dois) · `358504473` = "3. Em Produção" ·
+    `358698768` = "4. Produtos Avariados" · `358698783` = "5. Produtos de Garantia" (esses 3
+    desconsiderados). **Diferença importante pra TF**: tem DOIS depósitos que contam (Loja +
+    Depósito), não um só como a Rampa — reconstruir o disponível da TF a partir de eventos do
+    webhook exigiria somar os dois, nunca olhar só um.
+- Testado localmente (`vercel dev`, token certo/errado, payload de exemplo) — pendente:
+  publicar o deploy, criar a env var em produção e cadastrar a URL no painel da Olist (só
+  conta Rampa por enquanto — não confirmado se a TF tem a mesma extensão disponível).
 
 ### Página perdida por rate-limit da Olist virava estoque zerado, sem erro nenhum (corrigido, 2026-11-23)
 `buscarEstoqueTodos` e `buscarComprasPendentes` paginam `GET /public-api/v3/estoque` e
@@ -2313,6 +2368,7 @@ era exposição teórica.
 | `olist_vendedores` | `id` + `empresa` | Espelho do cadastro de vendedores da Olist |
 | `olist_ordens_compra` | `id` + `empresa` | Espelho de TODAS as ordens de compra (qualquer situação), itens embutidos em `itens` (jsonb) |
 | `olist_sync_status` | `empresa` + `entidade` | Progresso/estado dos syncs de espelho (contatos, vendedores, ordens_compra) — mesmo padrão de `estoque_sync_status`/`financeiro_sync_status` |
+| `estoque_saldo_webhook` | `empresa` + `produto_id` | Saldo mais recente recebido pelo webhook de estoque da Olist (piloto, 2026-12-01) — upsert, não log histórico; ainda não lida por nenhuma tela, ver "Webhook de estoque" |
 
 - CNPJ é a chave primária preferida (mais estável que IDs internos da Olist)
 - CNPJ sempre armazenado limpo (sem `.`, `/`, `-`)

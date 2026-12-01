@@ -159,7 +159,64 @@ async function marcarSyncOrdensCompra(empresa, erro, totalSincronizado) {
     { ...supabaseHeaders, "Content-Length": Buffer.byteLength(payload), Prefer: "resolution=merge-duplicates,return=minimal" });
 }
 
+// Webhook "Notificações de lançamentos de estoque" da extensão Webhooks da
+// Olist (ver docs/plano-otimizacao-arquitetura.md §6.1 e CLAUDE.md, Fase 3).
+// Confirmado ao vivo na documentação oficial (api-docs.erp.olist.com,
+// 2026-12-01): o payload já traz evento="atualizacao_estoque", data_hora e
+// produtos[] com {id, sku, nome, saldo, saldo_anterior, tipo_movimento,
+// deposito_id, deposito_nome, observacao} — ou seja, o saldo novo já vem no
+// próprio aviso, sem precisar fazer um GET de volta na Olist pra esse tópico
+// (a suposição anterior, de que sempre seria preciso buscar o dado completo,
+// valia pra outros tópicos — não pra este). Grava só o saldo mais recente por
+// produto (upsert, não um log histórico) — ainda não é lido por nenhuma tela;
+// é o alicerce do cache de saldo com TTL curto proposto em §6.3, a decisão de
+// consumir isso no relatório de Estoque fica pra depois.
+async function salvarSaldoWebhook(empresa, produtos) {
+  if (!produtos.length) return;
+  const payload = JSON.stringify(produtos.map(p => ({
+    empresa, produto_id: p.id, sku: p.sku || null, nome: p.nome || null,
+    saldo: p.saldo ?? null, saldo_anterior: p.saldo_anterior ?? null,
+    tipo_movimento: p.tipo_movimento || null, deposito_id: p.deposito_id ?? null,
+    deposito_nome: p.deposito_nome || null, observacao: p.observacao || null,
+    evento_data_hora: p.dataHoraEvento || null, recebido_em: new Date().toISOString(),
+  })));
+  await httpsRequest("POST", supaHost(), "/rest/v1/estoque_saldo_webhook?on_conflict=empresa,produto_id", payload,
+    { ...supabaseHeaders, "Content-Length": Buffer.byteLength(payload), Prefer: "resolution=merge-duplicates,return=minimal" });
+}
+
 module.exports = async (req, res) => {
+  // Webhook da Olist — sempre POST, sem mecanismo de assinatura/autenticação
+  // documentado pela Olist (confirmado 2026-12-01: nenhuma das duas páginas
+  // oficiais menciona header/HMAC/token no payload), então a defesa é nossa:
+  // a URL cadastrada no painel da Olist carrega um token próprio por query
+  // string. A Olist exige resposta HTTP 200 em até 5s pra não reenviar/
+  // acabar desativando o webhook (as duas páginas da doc discordam entre si
+  // sobre o número exato de tentativas — 10 numa, 3 na outra — então o mais
+  // seguro é sempre responder 200 rápido e nunca deixar um erro interno virar
+  // retentativa), por isso qualquer falha de processamento aqui dentro é só
+  // logada (console.error), nunca propagada como status != 200.
+  if (req.query.acao === "webhook-estoque") {
+    if (req.method !== "POST") return res.status(405).json({ erro: "method not allowed" });
+    const tokenEsperado = process.env.WEBHOOK_ESTOQUE_SECRET;
+    if (!tokenEsperado || req.query.token !== tokenEsperado) {
+      return res.status(401).json({ erro: "token invalido" });
+    }
+    const empresaWebhook = String(req.query.empresa || "rampa").toLowerCase();
+    try {
+      const corpo = typeof req.body === "string" ? parseJSON(req.body) : (req.body || {});
+      const produtos = Array.isArray(corpo.produtos) ? corpo.produtos : [];
+      if (corpo.evento === "atualizacao_estoque" && produtos.length) {
+        await salvarSaldoWebhook(empresaWebhook, produtos.map(p => ({ ...p, dataHoraEvento: corpo.data_hora })));
+      } else {
+        console.error(`[webhook-estoque] payload inesperado (empresa=${empresaWebhook}):`, JSON.stringify(corpo).slice(0, 500));
+      }
+    } catch (e) {
+      console.error(`[webhook-estoque] erro ao processar (empresa=${empresaWebhook}):`, e.message);
+    }
+    return res.status(200).json({ status: "processado" });
+  }
+
+
   // Cron da Olist dispara sempre via GET com esse header — checado ANTES de
   // qualquer outro tratamento de método (mesmo padrão corrigido em 2026-11-20
   // pro estoque-sync-diario/financeiro, ver CLAUDE.md "Falha silenciosa do

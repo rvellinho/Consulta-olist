@@ -219,13 +219,18 @@ nosso, ver Fase 3 na seção 10):
    dado completo (confirmado pela doc: "seu app deve usar esse ID pra fazer um GET e buscar os
    dados completos"), então o endpoint precisaria buscar o produto na Olist e atualizar
    `estoque_catalogo`/saldo local.
-3. A Olist reenvia um webhook que falhar até 10x (intervalos crescentes, +5min a cada
-   tentativa) e **remove o webhook automaticamente** após 20 falhas consecutivas na mesma
-   notificação — o endpoint precisa responder `200` rápido (processamento pesado fora do
-   handler síncrono, mesma regra de "não processar pesado no serverless" já em uso no projeto)
-   e ser monitorado, ou corre o risco de a Olist desativar o webhook sem avisar e o espelho
-   silenciosamente parar de atualizar — mesma categoria de "falha silenciosa" já documentada
-   várias vezes no CLAUDE.md.
+3. A Olist reenvia um webhook que falhar — **as duas páginas oficiais discordam sobre quantas
+   vezes** (até 10x com +5min por tentativa numa, 3x em 0/1/5min com descarte+e-mail na outra;
+   nenhuma menciona desativação automática após 20 falhas, confirmado ao vivo lendo as duas
+   páginas em 2026-12-01 — aquele número não tem fonte oficial) — o endpoint precisa responder
+   `200` rápido de qualquer forma (processamento pesado fora do handler síncrono, mesma regra
+   de "não processar pesado no serverless" já em uso no projeto) e nunca deixar um erro interno
+   virar status de falha, ou corre o risco de reenvio/desativação e o espelho silenciosamente
+   parar de atualizar — mesma categoria de "falha silenciosa" já documentada várias vezes no
+   CLAUDE.md.
+
+**Status (2026-12-01): endpoint construído e testado localmente** — ver detalhe na Fase 3
+(seção 10).
 
 ### 6.2 Enquanto o webhook não está implementado do nosso lado: generalizar o padrão que já existe
 
@@ -345,15 +350,43 @@ enviado ao GitHub)**
   §7) não antecipa nem substitui nada desta fase — ela resolveu a *fonte da lista* de notas de
   receita/CMV, não o título cru de contas a pagar/receber, que continua exatamente como estava.
 
-**Fase 3 — não depende mais de confirmação externa (resolvido em 2026-11-28), pronta pra
-implementar**
+**Fase 3 — endpoint construído e testado localmente (2026-12-01), falta só publicar e
+cadastrar a URL na Olist**
 - ✅ Confirmado ao vivo: a extensão "Webhooks" está instalada, grátis, e disponível na conta
-  Rampa — não é bloqueio de plano (ver seção 6.1). Falta só construir o lado de cá: um
-  endpoint receptor dentro de `api/estoque.js` (sem arquivo novo, já estamos no teto de 12
-  funções do Hobby) que recebe o aviso de "mudou o estoque do produto X", busca o dado
-  completo na Olist e atualiza o espelho local — e cadastrar a URL desse endpoint no toggle
-  "lançamentos de estoque" (hoje vazio, sem conflito com nenhuma integração existente).
-- Pilotar só no tópico de estoque primeiro (maior ganho, e é o que o CMV/relatório de Estoque
+  Rampa — não é bloqueio de plano (ver seção 6.1).
+- ✅ **Construído**: `?acao=webhook-estoque` dentro de `api/estoque.js` (sem arquivo novo, já
+  estamos no teto de 12 funções do Hobby). Lido ao vivo a documentação oficial da Olist nesta
+  data (`api-docs.erp.olist.com/api-v2/webhooks/atualizacao-estoque`) pra confirmar o payload
+  exato antes de codificar — **corrige uma suposição anterior**: o aviso de estoque já traz o
+  saldo novo e o anterior por produto (`produtos[].{id,sku,nome,saldo,saldo_anterior,
+  tipo_movimento,deposito_id,deposito_nome,observacao}`), não é preciso fazer um GET de volta
+  na Olist pra esse tópico específico (a ideia de "buscar o dado completo" valia pra outros
+  tópicos, não pra este).
+  - Grava o saldo mais recente por produto numa tabela nova (`estoque_saldo_webhook`, upsert
+    por `empresa,produto_id`) — ainda não é lida por nenhuma tela; é o alicerce do cache de
+    saldo com TTL curto da seção 6.3, não a integração em si. Decidir se/quando o relatório de
+    Estoque passa a ler daqui fica pra depois, deliberadamente fora do escopo desta entrega.
+  - **Pendência real levantada pelo Rafael (2026-12-01): não está confirmado se `saldo` é
+    físico ou disponível, nem se é só do depósito do evento ou o total da conta** — a doc
+    oficial do webhook não define isso (só diz "saldo atual após a alteração"), e não tem
+    `reservado` no payload. Até validar isso com um movimento real (comparando contra
+    `GET /estoque` v3 pro mesmo produto/depósito), `estoque_saldo_webhook` é só log bruto —
+    mais um motivo pra não ligar isso no relatório de Estoque ainda.
+  - **Sem mecanismo de autenticidade documentado pela Olist** (nenhuma das duas páginas oficiais
+    menciona assinatura/HMAC/token) — a defesa é nossa: a URL cadastrada no painel carrega um
+    token secreto próprio por query string (`WEBHOOK_ESTOQUE_SECRET`), checado antes de
+    processar qualquer coisa.
+  - **As duas páginas da doc discordam sobre retentativa** (uma diz até 10x com +5min por
+    tentativa, a outra diz 3x em 0/1/5min e descarta com e-mail) — nenhuma menciona desativação
+    automática após 20 falhas (aquele número vinha só da pesquisa trazida pelo Rafael, não da
+    doc oficial). Por segurança, o endpoint sempre responde 200 rápido e nunca deixa um erro
+    interno virar status de falha (evita qualquer um dos dois cenários de retentativa).
+  - Testado localmente (`vercel dev`, token certo/errado, payload de exemplo) — grava e lê de
+    volta certinho; linha de teste removida depois.
+  - **Falta**: publicar o deploy, criar `WEBHOOK_ESTOQUE_SECRET` no ambiente de produção da
+    Vercel, e cadastrar a URL (com o token) no toggle "lançamentos de estoque" no painel da
+    Olist — as três coisas pendentes de confirmação do Rafael antes de executar.
+- Pilotando só no tópico de estoque primeiro (maior ganho, e é o que o CMV/relatório de Estoque
   mais usa) antes de ligar os outros 3 tópicos (vendas, pedidos enviados, notas fiscais).
 - Consolidar itens de nota fiscal (`olist_notas_fiscais_itens`) compartilhado entre CMV e CMV
   Paralelo continua como proposta separada, sem relação direta com webhook — ver §5/§7.
