@@ -388,6 +388,20 @@ cadastrar a URL na Olist**
     Olist — as três coisas pendentes de confirmação do Rafael antes de executar.
 - Pilotando só no tópico de estoque primeiro (maior ganho, e é o que o CMV/relatório de Estoque
   mais usa) antes de ligar os outros 3 tópicos (vendas, pedidos enviados, notas fiscais).
+- **Próximo tópico candidato, depois do piloto de estoque validado: "notas fiscais autorizadas"**
+  (ideia do Rafael, 2026-12-01) — saber na hora que uma NF-e é autorizada, em vez de esperar o
+  cron diário (uma vez por dia) ou a coleta manual pela tela, alimentando `relatorio_cache`
+  (Relatório de Vendas) e, por tabela, a receita/CMV por NF do DRE quase em tempo real.
+  - **Não substitui a revalidação de 45 dias que já existe** (ver "Revalidação de situação" no
+    CLAUDE.md) — o aviso só dispara quando a nota é autorizada; se ela for cancelada ou mudar de
+    situação depois, isso não chega por esse webhook. A varredura periódica continua sendo o
+    jeito de pegar isso.
+  - **Falta confirmar na documentação oficial da Olist** (mesmo cuidado tomado com o tópico de
+    estoque — ler a doc ao vivo antes de codificar) **se esse aviso já vem com os dados da nota
+    prontos** (cliente, valor, itens — o suficiente pra classificar tipo produto/serviço/
+    devolução, igual já é feito no sync diário) **ou só avisa "saiu uma nota nova, vá buscar"**
+    — isso muda bastante o tamanho do trabalho de construir o endpoint receptor.
+  - Decisão do Rafael (2026-12-01): interessante, mas fica pra depois — não é pra começar agora.
 - Consolidar itens de nota fiscal (`olist_notas_fiscais_itens`) compartilhado entre CMV e CMV
   Paralelo continua como proposta separada, sem relação direta com webhook — ver §5/§7.
 - Consolidar itens de nota fiscal (`olist_notas_fiscais_itens`) compartilhado entre CMV e CMV
