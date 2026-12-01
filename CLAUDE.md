@@ -446,19 +446,23 @@ recente por produto em `estoque_saldo_webhook` (upsert por `empresa,produto_id`)
 - **`estoque_saldo_webhook` ainda não é lida por nenhuma tela** — é só o alicerce do cache de
   saldo com TTL curto proposto (§6.3 do plano); decidir se/quando o relatório de Estoque passa
   a consumir isso é uma etapa separada, deliberadamente não feita ainda.
-- **Validado parcialmente com movimento real (2026-12-01)**: Rafael fez uma entrada de 1 unidade
-  no produto PAPIC15120250 (Painel de Pinus FJ Clear) pra testar. O webhook chegou com
-  `saldo:6` (payload real, sem `deposito_id` — ver item acima). Consultando `GET /estoque` (v3)
-  ao vivo pro mesmo produto logo em seguida: `saldo:6, reservado:0, disponivel:6`, com um único
-  depósito ("2. Depósito") concentrando os 6 (os outros 3 zerados). **O valor bate**, mas esse
-  caso específico não resolve a ambiguidade físico-vs-disponível nem depósito-vs-total: como
-  `reservado=0`, físico e disponível são o mesmo número aqui, e como só um depósito tem saldo,
-  "aquele depósito" e "o total da conta" também coincidem. Validação real, mas inconclusiva —
-  só um produto com algo reservado (físico ≠ disponível) e/ou saldo espalhado em mais de um
-  depósito resolveria de vez. Segue valendo o cuidado de tratar `estoque_saldo_webhook` como
-  log bruto (sem significado 100% confirmado) até esse segundo teste acontecer — mas o payload
-  real não traz `deposito_id` mesmo (ver item acima), então essa pergunta específica (de qual
-  depósito) pode nunca ter resposta por esse canal.
+- **Físico vs. disponível — RESOLVIDO com dois movimentos reais (2026-12-01).** Rafael fez dois
+  testes seguidos no mesmo produto (PAPIC15120250): (1) entrada de 1 unidade — webhook
+  `saldo:6`, `GET /estoque` v3 confirmou `saldo:6, reservado:0, disponivel:6` (inconclusivo,
+  nada reservado ainda); (2) **reserva de 2 unidades no mesmo item** — webhook chegou de novo,
+  mas com **`saldo:6` (inalterado)**, enquanto o `GET /estoque` v3 ao vivo logo depois mostrou
+  `saldo:6, reservado:2, disponivel:4`. **O `saldo` do webhook é o físico, não o disponível** —
+  uma reserva não mexe nele, só em `reservado`/`disponivel`. Confirmado, não é mais suposição.
+  - **Depósito-vs-total continua sem resposta** — o payload real não traz `deposito_id` (ver
+    item acima), e o produto testado só tem saldo num único depósito ("2. Depósito"), então não
+    dá pra saber se `saldo` somaria vários depósitos numa conta com mais de um ativo (caso real
+    da TF, que tem dois depósitos que contam — ver abaixo). Pra responder isso precisaria de um
+    teste num produto com saldo em mais de um depósito simultaneamente.
+  - **Ainda vale manter `estoque_saldo_webhook` como log bruto por enquanto** — não porque o
+    significado do `saldo` esteja em dúvida (não está mais), mas porque o payload não distingue
+    depósito nenhum, então a tabela mistura "físico total da conta" sem detalhamento — decidir
+    se/quando usar isso no relatório de Estoque (que mostra físico/reservado/disponível
+    separados) continua em aberto, por esse motivo.
 - **IDs dos depósitos (pra interpretar o `deposito_id` do webhook)** — a tela da Tiny não
   mostra o ID (confirmado pelo Rafael, 2026-12-01), e o endpoint V2 de estoque por produto
   também não devolve ID, só nome/desconsiderar — achado via `GET /public-api/v3/depositos`

@@ -376,15 +376,16 @@ payload achado e corrigido no mesmo dia, com movimento real validando o fix**
     `empresa,produto_id`) — ainda não é lida por nenhuma tela; é o alicerce do cache de saldo
     com TTL curto da seção 6.3, não a integração em si. Decidir se/quando o relatório de Estoque
     passa a ler daqui fica pra depois, deliberadamente fora do escopo desta entrega.
-  - **Validado parcialmente com movimento real (2026-12-01)**: Rafael fez uma entrada de 1
-    unidade de propósito (produto PAPIC15120250) — webhook chegou com `saldo:6`, e um `GET
-    /estoque` v3 ao vivo logo depois confirmou `saldo:6, reservado:0, disponivel:6` (um único
-    depósito concentrando tudo). Bate, mas não resolve físico-vs-disponível nem
-    depósito-vs-total, porque nesse caso os dois pares coincidem (nada reservado, um só
-    depósito com saldo). O payload real também **não traz `deposito_id`** (diferente da doc) —
-    então essa pergunta específica pode nunca ter resposta por esse canal. Só um produto com
-    algo reservado e/ou saldo em mais de um depósito resolveria de vez. `estoque_saldo_webhook`
-    segue tratada como log bruto até lá.
+  - **Físico vs. disponível — resolvido com dois movimentos reais (2026-12-01).** 1º teste:
+    entrada de 1 unidade no produto PAPIC15120250 — webhook `saldo:6`, `GET /estoque` v3
+    confirmou `saldo:6, reservado:0, disponivel:6` (inconclusivo, nada reservado). 2º teste,
+    mesmo produto: **reserva de 2 unidades** — webhook chegou de novo com **`saldo:6`
+    (inalterado)**, enquanto o v3 mostrou `saldo:6, reservado:2, disponivel:4`. **Confirmado: o
+    `saldo` do webhook é o físico, não o disponível** (reserva não mexe nele). Depósito-vs-total
+    segue sem resposta — o payload não traz `deposito_id`, e o produto testado só tem saldo num
+    depósito, então não dá pra saber se somaria vários (caso real da TF, com dois depósitos que
+    contam). `estoque_saldo_webhook` segue como log bruto por esse motivo (não por dúvida sobre
+    o significado do `saldo`, que já está resolvida).
   - **Sem mecanismo de autenticidade documentado pela Olist** (nenhuma das duas páginas oficiais
     menciona assinatura/HMAC/token) — a defesa é nossa: a URL cadastrada no painel carrega um
     token secreto próprio por query string (`WEBHOOK_ESTOQUE_SECRET`), checado antes de
