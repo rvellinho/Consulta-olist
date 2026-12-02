@@ -1061,6 +1061,21 @@ async function sincronizarReceitaPorNotasFiscais(empresa, periodos, categorias) 
       `&titulo_tipo=eq.receber&ano=eq.${p.ano}&mes=eq.${p.mes}`,
       null, { ...supaHeaders, Prefer: "return=minimal" });
 
+    // Limpa as próprias linhas nf_produto/nf_servico/devolucao de uma execução
+    // ANTERIOR antes de regravar a partir do relatorio_cache atual — sem isso,
+    // uma NF que foi removida do cache depois (cancelada na Olist, ou excluída
+    // por uma regra nova, ex: natureza "remessa em garantia") fica órfã pra
+    // sempre em financeiro_mensal (mesmo "upsert nunca apaga" de sempre — só o
+    // bloco de CMV, mais abaixo, já fazia esse DELETE; este nunca fazia).
+    // Achado ao vivo, 2026-12-02: 3 notas de setembro (013282 cancelada, mais
+    // uma antiga, e a nova exclusão por natureza de garantia) continuaram
+    // contando R$8.120,12 a mais na receita mesmo depois de removidas do
+    // relatorio_cache.
+    await httpsRequest("DELETE", supaHost(),
+      `/rest/v1/financeiro_mensal?empresa=eq.${empresa}&codigo_grupo=eq.${CODIGO_GRUPO_VENDA_INTERNA}` +
+      `&titulo_tipo=in.(nf_produto,nf_servico,devolucao)&ano=eq.${p.ano}&mes=eq.${p.mes}`,
+      null, { ...supaHeaders, Prefer: "return=minimal" });
+
     const dataIni = formatarData(p.ano, p.mes, 1);
     const dataFim = formatarData(p.ano, p.mes, ultimoDiaDoMes(p.ano, p.mes));
     const [produtos, servicos, devolucoes] = await Promise.all([
@@ -1535,7 +1550,18 @@ async function executarSyncDiario(req, res) {
 
     await salvarLote();
     await salvarCongelamentos(novosCongelamentos);
-    status.pendentes = { receita: filaReceita, pagar: filaPagar, cmv: filaCmv };
+    // Atualiza só as 3 filas, nunca substitui `pendentes` inteiro — ele também
+    // guarda `periodosPagar`/`idsVistosPagar` (escritos pelo catch-up acima),
+    // e um `status.pendentes = {...}` aqui apagava os dois a cada checkpoint
+    // que não terminasse na mesma chamada. Com isso perdido, a PRÓXIMA chamada
+    // sempre via `idsVistosPagar` como vazio e o catch-up tratava TODO título
+    // de contas a pagar como "nunca visto" de novo — reenfileirando a janela
+    // inteira toda vez que a fila de pagar esvaziava, nunca convergindo (achado
+    // ao vivo, 2026-12-02, rodando um `mesFechamento` que ficava crescendo em
+    // vez de terminar). Corrigido: atualiza só as chaves das 3 filas.
+    status.pendentes.receita = filaReceita;
+    status.pendentes.pagar = filaPagar;
+    status.pendentes.cmv = filaCmv;
     status.processados = status.total - filaReceita.length - filaPagar.length - filaCmv.length;
 
     if (filaReceita.length === 0 && filaPagar.length === 0 && filaCmv.length === 0) {

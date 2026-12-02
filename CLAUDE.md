@@ -2445,6 +2445,77 @@ cron diário — senão os dois brigariam pelo mesmo checkpoint). `lerStatusSync
 Mesma retentativa/checkpoint/paginação de sempre — só roda mais de uma chamada se o mês tiver
 volume suficiente pra estourar `ORCAMENTO_TOTAL_MS`.
 
+### Setembro não batia entre Relatório de Vendas e DRE — 2 bugs reais achados rodando o primeiro `mesFechamento` de verdade (2026-12-02)
+Rafael reportou: total de vendas de setembro não bate entre Relatório de Vendas e DRE. Comparando
+`relatorio_cache` (produto) contra `financeiro_mensal` (`nf_produto`) pra Rampa/setembro: 160
+notas no relatório vs. 143 no DRE, R$560.071,10 vs. R$477.229,11 — a causa raiz era a esperada e
+já documentada (congelamento): setembro ficou "mês anterior" muito antes de todas as correções de
+novembro (receita por NF, CMV com devolução) e de todas as correções de hoje mesmo (backfill dos
+10 pedidos de representação, remoção da NF 013282 cancelada — ver seção de Relatório de Vendas) —
+nunca foi reprocessado depois disso. TF batia perfeitamente (184/184), confirmando que o problema
+era só o congelamento da Rampa, não um bug novo.
+
+Rodado `?acao=sync-diario&empresa=rampa&mesFechamento=2026-09` (local, via `vercel dev`, mesmo
+Supabase de produção) pra reabrir o mês — e isso expôs dois bugs reais no próprio mecanismo,
+nunca exercitados de verdade até hoje porque nenhum ciclo anterior tinha demorado tantas chamadas
+pra terminar:
+
+1. **Checkpoint final de toda chamada incompleta apagava `periodosPagar`/`idsVistosPagar`,
+   fazendo o catch-up de contas a pagar reprocessar a janela inteira pra sempre, sem nunca
+   convergir.** `status.pendentes = { receita: filaReceita, pagar: filaPagar, cmv: filaCmv }`
+   (no fim de cada chamada que não termina) **substituía** o objeto `pendentes` inteiro, em vez
+   de atualizar só essas 3 chaves — descartando `periodosPagar`/`idsVistosPagar`, escritos pelo
+   catch-up (ver "Catch-up de pagar também revisita título já processado", 2026-11-26). Na
+   chamada seguinte, `idsVistosPagar` vinha `undefined` → todo título de contas a pagar virava
+   "nunca visto" de novo → toda vez que a fila de pagar esvaziava dentro de uma chamada, o
+   catch-up reenfileirava a janela de vencimento inteira (~300-400 títulos) outra vez. Visto ao
+   vivo: o total do ciclo (`status.total`) ficou subindo a cada 2-3 chamadas (836 → 1270 → 1704)
+   em vez de só o `processados` avançar — um ciclo que nunca terminaria sozinho. **Esse bug não é
+   exclusivo do `mesFechamento`** — o mesmo código roda no cron diário normal (Rampa/TF, 2 meses),
+   só nunca tinha sido pego porque ciclos normais historicamente terminavam antes da fila de pagar
+   esvaziar MAIS DE UMA VEZ dentro do mesmo ciclo; um volume maior (ou um rate-limit que force
+   várias chamadas) dispara o mesmo problema ali também. **Corrigido**: a atualização final agora
+   só sobrescreve `status.pendentes.receita`/`.pagar`/`.cmv`, nunca o objeto inteiro.
+2. **`sincronizarReceitaPorNotasFiscais` nunca apagava `nf_produto`/`nf_servico`/`devolucao`
+   antigos antes de regravar — só o bloco de CMV, mais abaixo no mesmo arquivo, já fazia esse
+   DELETE.** Uma NF que foi contada numa execução anterior e depois removida de `relatorio_cache`
+   (cancelada, ou excluída por uma regra nova — ver NF 013377/natureza de garantia abaixo) ficava
+   órfã pra sempre em `financeiro_mensal`, inflando a receita (mesmo "upsert nunca apaga" de
+   sempre, catalogado nos "Erros conhecidos" nº 6/9/11). Achado ao vivo: 3 notas órfãs em
+   setembro/Rampa (013282 cancelada R$6.080,00; uma outra nota inválida R$2.040,00; e a NF 013377
+   de garantia, R$0,12 — mais um `cmv` órfão de R$911,28 pra essa última, já que ela tinha entrado
+   na fila de CMV antes de ser excluída do cache) somando R$8.120,12 de receita e R$911,28 de CMV
+   a mais que não deveriam estar lá. **Corrigido**: a função agora faz
+   `DELETE ... titulo_tipo in (nf_produto,nf_servico,devolucao)` por período, antes de ler
+   `relatorio_cache` e regravar — mesmo padrão que o bloco de CMV já usava. As 3 linhas órfãs (+ o
+   `cmv` órfão) que já existiam em produção foram apagadas manualmente via SQL.
+- **Setembro/Rampa validado depois dos dois fixes + reconciliação manual**: `nf_produto`
+  159/R$560.070,98 e `cmv` 159/R$414.155,30 batendo exatamente com `relatorio_cache` (159 notas de
+  produto, mesmo total) — `devolucao`/`cmv_devolucao` e `nf_servico` já batiam antes, sem mudança.
+- **Lição**: o mesmo catálogo de padrões recorrentes deste arquivo ("upsert nunca apaga" e
+  "checkpoint que perde estado entre chamadas") apareceu de novo, em dois lugares diferentes do
+  mesmo módulo, só nunca tinha sido exercitado por um ciclo longo o bastante (`mesFechamento` foi
+  o primeiro uso real do mecanismo pra um mês com volume suficiente pra precisar de muitas
+  chamadas) — qualquer mecanismo de checkpoint/limpeza-antes-de-regravar só está de fato testado
+  quando alguém roda um caso grande o bastante pra expor a borda.
+
+### NF com natureza "remessa de mercadoria em virtude de garantia" não é venda — excluída do relatório (2026-12-02)
+Rafael reportou (NF 013377, Rampa, R$0,12, 29/09/2026, natureza "Remessa de mercadoria em virtude
+de garantia"): essa nota não é uma venda (é a remessa de reposição de uma troca em garantia) e não
+deve constar em nenhum relatório. Mesmo padrão de exclusão por texto já usado em
+`DESCRICOES_SERVICO_EXCLUIDAS` (serviço de apoio em vendas), só que aplicado à coleta de
+"produto" (notas de saída, tipoNota=S) em vez de serviço: nova constante
+`NATUREZAS_PRODUTO_EXCLUIDAS` (`api/_lib/relatorio-coleta.js`) e helper `naturezaProdutoExcluida`,
+checando `detalhe.natureza_operacao` (campo estruturado da NF-e, não um marcador manual — mais
+confiável que depender de alguém marcar a nota certinho). Aplicado nos 3 pontos que classificam
+nota como "produto": coleta normal (`coletarProdutosSync`), catch-up de `idsFaltantes`
+(`revalidarNotas`) e o endpoint usado pelo fluxo manual do frontend (`acao=venda-detalhe`) — os
+mesmos 3 pontos que já checavam o marcador `vf-faturamento`. A NF 013377 foi removida do cache
+manualmente (a regra nova só vale pra coleta/revalidação daqui pra frente, não retroage sozinha).
+**Não coberto**: não há como buscar, de forma barata, se existe alguma outra nota com essa mesma
+natureza já contada em algum mês passado — isso exigiria abrir o detalhe de cada nota já
+cacheada (centenas de chamadas à Olist), e só vale a pena se o Rafael reportar outro caso.
+
 ---
 
 ## RLS (Row Level Security) nas 16 tabelas do projeto — ligado (2026-11-24)
@@ -2613,6 +2684,20 @@ era exposição teórica.
     setembro) antes de ser corrigido na raiz. Qualquer revalidação contra uma listagem "fonte da
     verdade" precisa comparar nos dois sentidos — o que sobra (inválido, remover) E o que falta
     (válido, repor) — nunca só um lado
+17. **Checkpoint final de uma chamada incompleta substituía `status.pendentes` inteiro em vez de
+    atualizar só as filas** → ver "Setembro não batia entre Relatório de Vendas e DRE" no Módulo
+    Financeiro. Isso apagava `idsVistosPagar`/`periodosPagar` (escritos pelo catch-up de contas a
+    pagar) a cada chamada que não terminava — a chamada seguinte via esses campos como vazios e
+    reenfileirava a janela de vencimento inteira de novo, nunca convergindo. Um checkpoint parcial
+    nunca deve substituir o objeto de estado inteiro — só as chaves que ele de fato processou
+18. **Função de receita por NF nunca apagava sua própria linha antiga antes de regravar** → ver
+    mesma seção acima. `sincronizarReceitaPorNotasFiscais` fazia upsert de `nf_produto`/
+    `nf_servico`/`devolucao` direto do `relatorio_cache` atual, sem nunca ter um DELETE por
+    período antes (diferente do bloco de CMV, logo abaixo no mesmo arquivo, que sempre teve esse
+    DELETE) — uma nota removida do cache depois (cancelada, ou excluída por regra nova) ficava
+    órfã pra sempre em `financeiro_mensal`, inflando a receita. Mesmo padrão de "upsert nunca
+    apaga" (itens 6/9/11), só que num lugar que nunca tinha sido corrigido porque nunca tinha sido
+    reprocessado de verdade depois que uma nota saía do cache
 
 ---
 

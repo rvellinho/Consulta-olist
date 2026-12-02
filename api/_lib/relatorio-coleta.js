@@ -56,6 +56,20 @@ const MARGEM_DIAS_AGUIA = 30;
 // olhando o detalhe de cada nota.
 const MARCADOR_VENDA_FUTURA_EXCLUIR = "vf-faturamento";
 
+// Notas de saída (tipo=S) cuja natureza de operação não é venda de verdade —
+// ex: remessa de mercadoria em virtude de garantia (troca de peça/produto,
+// sem contrapartida de venda) — nunca devem contar como "produto" no
+// relatório nem no DRE. Achado ao vivo, 2026-12-02: NF 013377 (Rampa,
+// R$0,12, 29/09/2026) entrou no relatório mesmo não sendo venda. Mesmo
+// padrão de exclusão por texto já usado em DESCRICOES_SERVICO_EXCLUIDAS,
+// aplicado em "produto" em vez de "serviço".
+const NATUREZAS_PRODUTO_EXCLUIDAS = ["remessa de mercadoria em virtude de garantia"];
+
+function naturezaProdutoExcluida(detalhe) {
+  const natureza = (detalhe?.natureza_operacao || "").toLowerCase();
+  return NATUREZAS_PRODUTO_EXCLUIDAS.some(n => natureza.includes(n));
+}
+
 function httpsRequest(method, hostname, path, body, headers) {
   return new Promise((resolve, reject) => {
     const req = https.request({ hostname, path, method, headers }, (res) => {
@@ -505,7 +519,7 @@ async function revalidarNotas(tokenV2, empresa, tipoCache, tipoNotaOlist, dataIn
     const detalhe = await buscarDetalheNotaFiscal(tokenV2, n.id);
     if (!detalhe) continue;
     if (tipoCache === "produto") {
-      if (temMarcador(detalhe, MARCADOR_VENDA_FUTURA_EXCLUIR)) continue;
+      if (temMarcador(detalhe, MARCADOR_VENDA_FUTURA_EXCLUIR) || naturezaProdutoExcluida(detalhe)) continue;
     } else if (tipoCache === "devolucao") {
       if (!FINALIDADES_DEVOLUCAO.includes(String(detalhe.finalidade))) continue;
     }
@@ -632,6 +646,7 @@ module.exports = {
   DESCRICOES_SERVICO_EXCLUIDAS, FINALIDADES_DEVOLUCAO,
   MARCADOR_REPRESENTACAO, MARGEM_DIAS_REPRESENTACAO,
   MARCADOR_AGUIA, MARGEM_DIAS_AGUIA, MARCADOR_VENDA_FUTURA_EXCLUIR,
+  NATUREZAS_PRODUTO_EXCLUIDAS, naturezaProdutoExcluida,
   httpsRequest, sleep, PACE_MS, parseJSON, normalizarNumero,
   formatarDataBR, paraIso, parseDataBR, somarDiasBR, formatarDataBRDate, hojeBR,
   buscarAlteracoes, buscarClientePorCnpj, temMarcador,

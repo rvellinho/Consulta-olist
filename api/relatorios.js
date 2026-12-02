@@ -11,6 +11,7 @@ const {
   DESCRICOES_SERVICO_EXCLUIDAS, FINALIDADES_DEVOLUCAO,
   MARCADOR_REPRESENTACAO, MARGEM_DIAS_REPRESENTACAO,
   MARCADOR_AGUIA, MARGEM_DIAS_AGUIA, MARCADOR_VENDA_FUTURA_EXCLUIR,
+  naturezaProdutoExcluida,
   httpsRequest, sleep, PACE_MS, parseJSON, normalizarNumero, formatarDataBR, parseDataBR, somarDiasBR, hojeBR, paraIso,
   buscarAlteracoes, buscarClientePorCnpj, temMarcador,
   buscarMapeamentoResponsavel, resolverResponsavel,
@@ -71,7 +72,7 @@ async function coletarProdutosSync(tokenV2, dataInicial, dataFinal) {
   for (const n of notas) {
     await sleep(PACE_MS);
     const detalhe = await buscarDetalheNotaFiscal(tokenV2, n.id);
-    if (temMarcador(detalhe, MARCADOR_VENDA_FUTURA_EXCLUIR)) continue;
+    if (temMarcador(detalhe, MARCADOR_VENDA_FUTURA_EXCLUIR) || naturezaProdutoExcluida(detalhe)) continue;
     const alt = alteracoes[normalizarNumero(n.numero)];
     resultado.push({
       numero: n.numero, id: n.id,
@@ -291,7 +292,7 @@ module.exports = async (req, res) => {
       const id = req.query.id;
       if (!id) return res.status(400).json({ erro: "id obrigatorio" });
       const nota = await buscarDetalheNotaFiscal(tokenV2, id);
-      const excluir = temMarcador(nota, MARCADOR_VENDA_FUTURA_EXCLUIR);
+      const excluir = temMarcador(nota, MARCADOR_VENDA_FUTURA_EXCLUIR) || naturezaProdutoExcluida(nota);
       return res.status(200).json({ excluir });
     }
 
