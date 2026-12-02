@@ -2623,18 +2623,29 @@ reposição ficava na mão de alguém notar e rodar `?acao=sync-diario` manualme
 acontecido com a Rampa nesse mesmo dia, numa investigação separada).
 
 **Corrigido sem precisar de upgrade de plano**: o limite do Hobby é "1x por dia **por job**", não
-"1x por dia por rota" no sentido de só poder existir uma entrada — `vercel.json` agora tem **5
-horários por dia** pra cada empresa (Rampa: 07:40/10:40/13:40/16:40/19:40 UTC; TF:
-08:00/11:00/14:00/17:00/20:00 UTC), todos chamando a mesma rota. Como o progresso já é salvo por
+"1x por dia por rota" no sentido de só poder existir uma entrada — `vercel.json` ganhou **5
+horários por dia** pra cada empresa, todos chamando a mesma rota. Como o progresso já é salvo por
 checkpoint (um título por vez, com frescor de alguns dias pra pular quem já foi revisto — ver
 "Checkpoint por frescor"), cada chamada só continua de onde a anterior parou — não há risco de
-duplicar nem de rodar concorrente (o intervalo entre chamadas, ~3h, é bem maior que os 5 minutos
-que uma chamada pode levar). O ritmo de requisições à Olist dentro de cada chamada não muda (seguia
-`PACE_MS`) — só aumenta quantas janelas de 5 minutos o dia oferece pra terminar sozinho.
+duplicar nem de rodar concorrente, desde que o intervalo entre chamadas seja bem maior que os 5
+minutos que uma chamada pode levar. O ritmo de requisições à Olist dentro de cada chamada não muda
+(seguia `PACE_MS`) — só aumenta quantas janelas de 5 minutos o dia oferece pra terminar sozinho.
 **Alternativa não aplicada, decisão do Rafael se quiser no futuro**: upgrade pro plano Pro da
 Vercel permitiria agendar em poucos minutos (em vez de só horários fixos), terminando o ciclo
 sempre no mesmo dia com folga — resolveria isso e o mesmo problema em Relatórios/Estoque/Impostos
 de uma vez, mas é decisão comercial dele, nunca automática.
+
+**Ajuste no mesmo dia, pedido do Rafael**: todo cron de atualização (não só o do financeiro) deve
+rodar de madrugada, entre 00h e 06h no horário de Brasília (03h-09h UTC) — nunca de dia, pra não
+competir com o uso real do app nem com outras integrações na mesma janela. Os 5 horários do
+financeiro, e todos os outros crons já existentes (ping, contatos, relatórios, estoque, ordens de
+compra, impostos), foram remarcados pra caber inteiros dentro dessa janela de 6h, mantendo a
+ordem relativa de sempre (contatos → relatórios → estoque → financeiro → impostos) e um
+espaçamento de pelo menos ~15-20min entre qualquer par de chamadas. Horários finais, em UTC (ver
+`vercel.json` pro detalhe minuto a minuto): ping 03:00-03:05 · contatos 03:10-03:20 · relatórios
+03:35-03:45 · estoque-sync 04:00-04:15 · ordens de compra 04:30-04:40 · financeiro (5 chamadas por
+empresa, intercaladas com os 2 impostos) 04:55-08:25. O último horário (financeiro TF, 5ª chamada)
+cai às 08:25 UTC = 05:25 BRT — dentro da janela, com folga antes das 06h.
 
 ---
 

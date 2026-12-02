@@ -28,91 +28,91 @@
   "crons": [
     {
       "path": "/api/ping",
-      "schedule": "0 10 * * *"
+      "schedule": "0 3 * * *"
     },
     {
       "path": "/api/ping?empresa=tf",
-      "schedule": "5 10 * * *"
+      "schedule": "5 3 * * *"
     },
     {
       "path": "/api/contatos?acao=sync-diario",
-      "schedule": "30 5 * * *"
+      "schedule": "10 3 * * *"
     },
     {
       "path": "/api/contatos?acao=sync-diario&empresa=tf",
-      "schedule": "45 5 * * *"
+      "schedule": "20 3 * * *"
     },
     {
       "path": "/api/relatorios?acao=sync-diario",
-      "schedule": "0 6 * * *"
+      "schedule": "35 3 * * *"
     },
     {
       "path": "/api/relatorios?acao=sync-diario&empresa=tf",
-      "schedule": "10 6 * * *"
+      "schedule": "45 3 * * *"
     },
     {
       "path": "/api/estoque-sync-diario",
-      "schedule": "30 6 * * *"
+      "schedule": "0 4 * * *"
     },
     {
       "path": "/api/estoque-sync-diario?empresa=tf",
-      "schedule": "50 6 * * *"
+      "schedule": "15 4 * * *"
     },
     {
       "path": "/api/estoque?acao=sync-ordens-compra",
-      "schedule": "55 6 * * *"
+      "schedule": "30 4 * * *"
     },
     {
       "path": "/api/estoque?acao=sync-ordens-compra&empresa=tf",
-      "schedule": "0 7 * * *"
+      "schedule": "40 4 * * *"
     },
     {
       "path": "/api/financeiro?acao=sync-diario",
-      "schedule": "40 7 * * *"
-    },
-    {
-      "path": "/api/financeiro?acao=sync-diario",
-      "schedule": "40 10 * * *"
-    },
-    {
-      "path": "/api/financeiro?acao=sync-diario",
-      "schedule": "40 13 * * *"
-    },
-    {
-      "path": "/api/financeiro?acao=sync-diario",
-      "schedule": "40 16 * * *"
-    },
-    {
-      "path": "/api/financeiro?acao=sync-diario",
-      "schedule": "40 19 * * *"
+      "schedule": "55 4 * * *"
     },
     {
       "path": "/api/financeiro?acao=sync-diario&empresa=tf",
-      "schedule": "0 8 * * *"
-    },
-    {
-      "path": "/api/financeiro?acao=sync-diario&empresa=tf",
-      "schedule": "0 11 * * *"
-    },
-    {
-      "path": "/api/financeiro?acao=sync-diario&empresa=tf",
-      "schedule": "0 14 * * *"
-    },
-    {
-      "path": "/api/financeiro?acao=sync-diario&empresa=tf",
-      "schedule": "0 17 * * *"
-    },
-    {
-      "path": "/api/financeiro?acao=sync-diario&empresa=tf",
-      "schedule": "0 20 * * *"
+      "schedule": "15 5 * * *"
     },
     {
       "path": "/api/financeiro?acao=impostos-sync",
-      "schedule": "20 8 * * *"
+      "schedule": "35 5 * * *"
     },
     {
       "path": "/api/financeiro?acao=impostos-sync&empresa=tf",
-      "schedule": "40 8 * * *"
+      "schedule": "50 5 * * *"
+    },
+    {
+      "path": "/api/financeiro?acao=sync-diario",
+      "schedule": "5 6 * * *"
+    },
+    {
+      "path": "/api/financeiro?acao=sync-diario&empresa=tf",
+      "schedule": "25 6 * * *"
+    },
+    {
+      "path": "/api/financeiro?acao=sync-diario",
+      "schedule": "45 6 * * *"
+    },
+    {
+      "path": "/api/financeiro?acao=sync-diario&empresa=tf",
+      "schedule": "5 7 * * *"
+    },
+    {
+      "path": "/api/financeiro?acao=sync-diario",
+      "schedule": "25 7 * * *"
+    },
+    {
+      "path": "/api/financeiro?acao=sync-diario&empresa=tf",
+      "schedule": "45 7 * * *"
+    },
+    {
+      "path": "/api/financeiro?acao=sync-diario",
+      "schedule": "5 8 * * *"
+    },
+    {
+      "path": "/api/financeiro?acao=sync-diario&empresa=tf",
+      "schedule": "25 8 * * *"
     }
   ]
 }
