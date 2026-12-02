@@ -2595,6 +2595,47 @@ pedidos de representação da Patrícia (Carteira 5) que deveriam estar todos no
   junto neste arquivo há quem sabe quanto tempo, só nunca tinham sido reportados porque ninguém
   tinha comparado o cache contra a Tiny pra esse tipo e período específico.
 
+### 3 alocações intercompany sem autoria removidas do grupo 2.06 (2026-12-02)
+Rafael apontou, olhando o DRE da Rampa (novembro), que não reconhecia 3 lançamentos no grupo
+"2.06 Despesas com Pessoal" — duas negativas no Intercompany (-R$9.034,90 em Salários/pró-labore,
+-R$6.256,97 em Honorários PJ) e uma positiva (+R$6.500,00, rótulo "Migrado automaticamente da
+marcação manual anterior..."). Investigado via `financeiro_intercompany_alocacoes`: as 3 (ids 1,
+2, 7) tinham o **mesmo `criado_em` ao microssegundo** (`2026-11-24 16:14:09.728399+00`) e a mesma
+`nota` — ou seja, nenhuma foi criada por alguém usando o modal atual (`+ Intercompany`); as 3 (e
+mais 4 do grupo 2.05, não reportadas) vieram do script de migração que, no mesmo dia, converteu as
+7 marcações do sistema antigo (checkbox, 2026-11-22) pro formato novo (valor parcial + categoria).
+Os 3 títulos reais por trás: 363914674 ("RAMPA - FOLHA", R$9.034,90, pago 05/11 pela Rampa),
+363914717 ("RAMPA - PJ PATRICIA PIX", R$6.256,97, pago 05/11 pela Rampa) e 399206619 ("PRO LABORE
+COMPLEMENTO PIX" pro próprio Rafael, R$6.500,00, pago 05/11 pela TF) — os 3 somam exatamente os
+-R$8.791,87 do grupo 2.06 no período. A pedido do Rafael, **as 3 foram removidas** (`DELETE` em
+`financeiro_intercompany_alocacoes`) — os títulos voltam a contar 100% pra empresa que de fato
+pagou, sem nenhuma reclassificação intercompany.
+
+### Sync diário do Financeiro só tinha 1 chance por dia pra terminar — agora tem 5 (2026-12-02)
+Rafael reportou o CMV da TF zerado em novembro, mesmo com o cron diário configurado. Causa:
+`financeiro_sync_status` mostrava `em_andamento:true`, só 97 dos ~720 títulos então conhecidos
+processados, com as 121 notas de CMV **todas** ainda pendentes — o cron desse dia (00h UTC)
+rodou, avançou o que deu dentro dos 300s de `maxDuration` (ritmo de ~2s por chamada à Olist, pra
+respeitar o rate-limit compartilhado — ver "Rate limit Olist"), e parou no meio. Como o Vercel
+Hobby só dispara cada cron **1x por dia** e uma função não pode se auto-chamar pra continuar (ver
+"Vercel serverless — limitações"), nada mais avançava o ciclo até o cron do dia seguinte — a
+reposição ficava na mão de alguém notar e rodar `?acao=sync-diario` manualmente (como já tinha
+acontecido com a Rampa nesse mesmo dia, numa investigação separada).
+
+**Corrigido sem precisar de upgrade de plano**: o limite do Hobby é "1x por dia **por job**", não
+"1x por dia por rota" no sentido de só poder existir uma entrada — `vercel.json` agora tem **5
+horários por dia** pra cada empresa (Rampa: 07:40/10:40/13:40/16:40/19:40 UTC; TF:
+08:00/11:00/14:00/17:00/20:00 UTC), todos chamando a mesma rota. Como o progresso já é salvo por
+checkpoint (um título por vez, com frescor de alguns dias pra pular quem já foi revisto — ver
+"Checkpoint por frescor"), cada chamada só continua de onde a anterior parou — não há risco de
+duplicar nem de rodar concorrente (o intervalo entre chamadas, ~3h, é bem maior que os 5 minutos
+que uma chamada pode levar). O ritmo de requisições à Olist dentro de cada chamada não muda (seguia
+`PACE_MS`) — só aumenta quantas janelas de 5 minutos o dia oferece pra terminar sozinho.
+**Alternativa não aplicada, decisão do Rafael se quiser no futuro**: upgrade pro plano Pro da
+Vercel permitiria agendar em poucos minutos (em vez de só horários fixos), terminando o ciclo
+sempre no mesmo dia com folga — resolveria isso e o mesmo problema em Relatórios/Estoque/Impostos
+de uma vez, mas é decisão comercial dele, nunca automática.
+
 ---
 
 ## RLS (Row Level Security) nas 16 tabelas do projeto — ligado (2026-11-24)
