@@ -2499,6 +2499,40 @@ pra terminar:
   chamadas) — qualquer mecanismo de checkpoint/limpeza-antes-de-regravar só está de fato testado
   quando alguém roda um caso grande o bastante pra expor a borda.
 
+### Vendedor da NF ≠ vendedor do pedido de origem (2 casos em 167, novembro/Rampa) + correção manual de vendedor nunca valia pra nota já cacheada (2026-12-02)
+Rafael reportou que as notas 013631 e 013714 apareciam no relatório com vendedor "Rafael Vellinho",
+mas na Tiny estavam pra outra pessoa. Investigado ao vivo: o campo `nome_vendedor` da própria NF
+(`nota.fiscal.obter.php`) realmente diz "Rafael Vellinho" nas duas — só que o **pedido de venda**
+que originou cada NF (referenciado no `obs` como "Nº Pedido: 1241"/"1249") tem outro vendedor
+("Viviane Chaves"/"Fabiana Pereira", confirmados via `pedidos.pesquisa.php`). Ou seja, a
+inconsistência é da própria Tiny/integração Mercos (a NF nasceu com um vendedor diferente do
+pedido que a gerou) — não um bug do nosso sync, que só reflete fielmente o que a NF diz.
+
+- **Auditoria de escala**: conferidas as 167 notas de produto de novembro/Rampa (script isolado,
+  fora do repo, 2 chamadas por nota: abre a NF pra achar o "Nº Pedido" no `obs`, busca o pedido
+  pelo número pra pegar o vendedor real) — só essas 2 tinham divergência; as outras 165 batem
+  exatamente. Não é um problema sistêmico, foi pontual nessas duas.
+- **Problema real, maior que as 2 notas**: a Olist **não deixa editar o vendedor de uma NF já
+  emitida** — a única correção possível é manual, pela tela de Alterações do próprio app
+  (`alteracoes_relatorio`, lida por `buscarAlteracoes`). Mas essa correção só era aplicada quando a
+  nota ainda não estava cacheada (`idsFaltantes`, catch-up) — pra uma nota JÁ em cache (caso comum,
+  já que o Rafael só vai notar o erro depois de a nota já ter sido sincronizada normalmente), o id
+  continua "válido" na Olist (nunca vira `idFicticio`) e já "está no cache" (nunca entra em
+  `idsFaltantes`) — então nenhum dos dois mecanismos de revalidação tocava nela, e a correção
+  cadastrada na tela de Alterações nunca tinha efeito nenhum. Mesma categoria do bug já corrigido
+  pra `data_prevista` de pedido (ver "2 bugs reais no catch-up de idsFaltantes" acima), só que pra
+  vendedor de nota em vez de data de pedido.
+- **Corrigido em `revalidarNotas`/`revalidarNotasServico`** (`api/_lib/relatorio-coleta.js`): a
+  cada revalidação, além de remover ficticío e repor faltante, agora também relê toda linha já
+  cacheada do período e, se houver uma correção manual (`alteracoes_relatorio`) com vendedor
+  diferente do que está salvo, faz um PATCH parcial (`corrigirVendedorCache`, nunca um upsert de
+  linha inteira — apagaria `cliente_cnpj`/`codigo`/`razao_social`) atualizando `vendedor` +
+  `responsavel` (e `data`, se também houver override de data de emissão). Dessa forma, cadastrar a
+  correção na tela de Alterações agora tem efeito mesmo numa nota que já foi sincronizada há tempo
+  — na próxima rodada do cron (ou revalidação), o cache se corrige sozinho.
+- **Ação do Rafael**: cadastrar as duas correções na tela de Alterações (013631 → Viviane Chaves;
+  013714 → Fabiana Pereira) — o próximo sync aplica sozinho, sem precisar de SQL manual.
+
 ### NF com natureza "remessa de mercadoria em virtude de garantia" não é venda — excluída do relatório (2026-12-02)
 Rafael reportou (NF 013377, Rampa, R$0,12, 29/09/2026, natureza "Remessa de mercadoria em virtude
 de garantia"): essa nota não é uma venda (é a remessa de reposição de uma troca em garantia) e não
@@ -2515,6 +2549,51 @@ manualmente (a regra nova só vale pra coleta/revalidação daqui pra frente, n�
 **Não coberto**: não há como buscar, de forma barata, se existe alguma outra nota com essa mesma
 natureza já contada em algum mês passado — isso exigiria abrir o detalhe de cada nota já
 cacheada (centenas de chamadas à Olist), e só vale a pena se o Rafael reportar outro caso.
+
+### 2 bugs reais no catch-up de idsFaltantes achados conferindo NFs/pedidos específicos (2026-12-02)
+Rafael apontou duas faltas concretas: as NFs 013722/013723 (produto, Rampa) e, num print da tela
+de Pedidos de venda da Tiny (filtro Novembro/Faturado/marcador "rep", 19 pedidos, R$108.912,07),
+pedidos de representação da Patrícia (Carteira 5) que deveriam estar todos no cache.
+
+- **NFs 013722/013723: estavam no cache, mas com `valor=0,00`.** As duas tinham sido repostas
+  pelo catch-up de `idsFaltantes` (`revalidarNotas`, rodado por volta de 2026-12-01) — mas o
+  catch-up usava `detalhe.valor` pra gravar o valor da nota "produto", e esse campo **não existe**
+  no retorno de `nota.fiscal.obter.php` (os campos reais são `valor_produtos`, `valor_servicos`,
+  `valor_frete`, `valor_nota`, etc. — confirmado ao vivo). `detalhe.valor` sempre vinha
+  `undefined`, e `parseFloat(undefined || 0)` virava `0` silenciosamente, sem erro nenhum. O
+  coletor normal (`coletarProdutosSync`) nunca teve esse problema porque usa `n.valor` da
+  LISTAGEM (`notas.fiscais.pesquisa.php`), que tem esse campo — só o catch-up, que lê do
+  DETALHE, usava o nome errado. Valores reais confirmados ao vivo: 013722 R$1.748,30 (produtos
+  R$1.578,30 + frete R$170,00), 013723 R$580,01 (produtos R$490,01 + frete R$90,00) — as duas
+  corrigidas manualmente no cache. **Corrigido na origem**: `revalidarNotas` agora usa
+  `detalhe.valor_nota` também pro caso "produto" (devolução já usava o campo certo).
+- **6 pedidos de representação de novembro (Carteira 5/Patrícia) sumidos do cache**: 1284, 1246,
+  1245, 1280, 1076, 1221 — todos `situacao=Faturado`, marcador `rep`, `id_nota_fiscal=0`
+  (confirmados ao vivo, elegíveis de verdade), com `data_prevista` dentro de novembro. Causa:
+  `buscarPaginaPedidos`/`buscarPaginaNotas`/`buscarPaginaNotasServico` (as 3 funções de
+  paginação deste arquivo) nunca tinham o mesmo tratamento de erro já aplicado em
+  `api/estoque.js`/`api/financeiro.js` (ver "Erros conhecidos" nº 7) — uma resposta sem
+  `retorno` (HTTP não-200, corpo não-JSON, instabilidade pontual da Olist) caía direto em
+  `data.retorno?.X || []`, virando página vazia em vez de erro, e o loop de paginação tratava
+  isso como fim da lista. Diferente do bug já documentado em `api/estoque.js`/`api/financeiro.js`
+  (que já tinham sido corrigidos), **este arquivo nunca tinha recebido o mesmo fix**, apesar de
+  usar o mesmíssimo padrão de paginação. As 6 linhas foram repostas manualmente no cache
+  (valores confirmados ao vivo contra a listagem da Olist, batendo exatamente com o print do
+  Rafael: R$7.220,00, R$3.986,00, R$2.315,25, R$11.040,00, R$11.400,00, R$4.596,50). **Corrigido
+  na origem**: as 3 funções agora lançam erro explícito quando a resposta não tem `retorno`, em
+  vez de devolver `[]`.
+- **2 pedidos do mesmo print (1302 e 826) continuam de fora, de propósito**: `data_prevista` de
+  cada um está errada na própria Tiny (06/10/2026 e 01/09/2026, respectivamente, não novembro) —
+  mesmo padrão já visto no pedido 936 (ver "Fase 2 do plano de otimização" acima). Não forçamos
+  esses dois pra novembro; ficam fora até o Rafael corrigir a data prevista direto na Tiny.
+  Conferência final: 17 pedidos somando R$100.350,07 no cache + esses 2 (R$1.542,00 + R$7.020,00
+  = R$8.562,00) fecham exatamente os R$108.912,07 do print.
+- **Lição**: o mesmo catálogo de padrões recorrentes deste arquivo (CLAUDE.md, "Erros conhecidos")
+  segue aparecendo em código que não foi tocado quando o padrão foi corrigido em outro lugar —
+  "erro HTTP/corpo inesperado vira lista vazia" (nº 7) e "usar o nome de campo certo ao ler o
+  detalhe de uma chamada nova" (mesma categoria do bug do CMV, campo `valor` vs `valor_nota`) iam
+  junto neste arquivo há quem sabe quanto tempo, só nunca tinham sido reportados porque ninguém
+  tinha comparado o cache contra a Tiny pra esse tipo e período específico.
 
 ---
 
@@ -2698,6 +2777,29 @@ era exposição teórica.
     órfã pra sempre em `financeiro_mensal`, inflando a receita. Mesmo padrão de "upsert nunca
     apaga" (itens 6/9/11), só que num lugar que nunca tinha sido corrigido porque nunca tinha sido
     reprocessado de verdade depois que uma nota saía do cache
+19. **Um fix de paginação (item 7) aplicado num arquivo não propaga sozinho pros outros que usam
+    o mesmo padrão** → ver "2 bugs reais no catch-up de idsFaltantes" no Relatório de Vendas.
+    `buscarPaginaNotas`/`buscarPaginaNotasServico`/`buscarPaginaPedidos`
+    (`api/_lib/relatorio-coleta.js`) nunca tinham ganho a checagem de "resposta sem `retorno` =
+    erro, nunca lista vazia" que `api/estoque.js`/`api/financeiro.js` já tinham — mesmo sendo o
+    mesmíssimo padrão de paginação contra a Olist. 6 pedidos de representação de um mês sumiram
+    do cache por causa disso. Além disso, o catch-up de `idsFaltantes` pra nota "produto" lia
+    `detalhe.valor` (campo que não existe no detalhe da Olist — o certo é `valor_nota`, mesmo
+    nome já usado pro caso "devolução" ali do lado) e gravava R$0,00 sem erro nenhum. Ao corrigir
+    um padrão recorrente num arquivo, procurar os outros arquivos que repetem o mesmo trecho de
+    código antes de considerar o bug fechado
+20. **Um id que "continua válido" e "já está no cache" nunca era revisitado — mesmo quando um
+    CAMPO dele (não a existência) precisava ser corrigido** → ver "Vendedor da NF ≠ vendedor do
+    pedido de origem" no Relatório de Vendas e "Trava contra deriva de mês" nos bugs do
+    `mesFechamento`. `revalidarPedidos` só sabia remover id inválido e repor id faltante — uma
+    `data_prevista` corrigida na Tiny DEPOIS de o pedido já estar cacheado nunca atualizava o mês
+    salvo. `revalidarNotas`/`revalidarNotasServico` tinham o mesmo problema pro vendedor: como a
+    Olist não deixa editar vendedor de NF emitida, a única correção é manual (tela de Alterações),
+    mas ela só surtia efeito numa nota ainda não cacheada, nunca numa já sincronizada. As duas
+    revalidações agora também comparam o conteúdo da linha já cacheada contra a fonte atual
+    (listagem da Olist, ou a correção manual) e corrigem com PATCH parcial quando diverge. Um
+    mecanismo de revalidação que só decide "existe ou não existe" não basta quando o dado que pode
+    mudar é um CAMPO da linha, não a linha inteira
 
 ---
 

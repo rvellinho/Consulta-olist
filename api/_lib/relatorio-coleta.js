@@ -237,7 +237,16 @@ async function buscarPaginaNotas(tokenV2, tipoNota, dataInicial, dataFinal, pagi
     if (ehErroSemResultados(data.retorno)) return [];
     throw new Error(data.retorno.erros?.[0]?.erro || "Erro ao pesquisar notas fiscais");
   }
-  return data.retorno?.notas_fiscais || [];
+  // Resposta sem `retorno` (HTTP não-200, corpo não-JSON, instabilidade da Olist)
+  // NUNCA deve virar "fim da paginação" — mesmo padrão de "data.itens||[]"
+  // já corrigido em estoque.js/financeiro.js (ver CLAUDE.md, "Erros conhecidos"
+  // nº 7), nunca aplicado aqui. Uma página perdida assim fazia o loop parar
+  // cedo e tratar notas de páginas seguintes como se não existissem — achado
+  // ao vivo, 2026-12-02 (pedidos de representação faltando no cache).
+  if (!data.retorno) {
+    throw new Error(`Resposta inesperada da Olist (notas.fiscais.pesquisa.php, HTTP ${r.status})`);
+  }
+  return data.retorno.notas_fiscais || [];
 }
 
 async function buscarTodasNotas(tokenV2, tipoNota, dataInicial, dataFinal) {
@@ -279,7 +288,10 @@ async function buscarPaginaNotasServico(tokenV2, dataInicial, dataFinal, pagina)
     if (ehErroSemResultados(data.retorno)) return [];
     throw new Error(data.retorno.erros?.[0]?.erro || "Erro ao pesquisar notas de serviço");
   }
-  return data.retorno?.notas_servico || [];
+  if (!data.retorno) {
+    throw new Error(`Resposta inesperada da Olist (notas.servico.pesquisa.php, HTTP ${r.status})`);
+  }
+  return data.retorno.notas_servico || [];
 }
 
 async function buscarTodasNotasServico(tokenV2, dataInicial, dataFinal) {
@@ -316,7 +328,14 @@ async function buscarPaginaPedidos(tokenV2, situacao, marcador, dataInicial, dat
     if (ehErroSemResultados(data.retorno)) return [];
     throw new Error(data.retorno.erros?.[0]?.erro || "Erro ao pesquisar pedidos");
   }
-  return data.retorno?.pedidos || [];
+  // Ver mesmo comentário em buscarPaginaNotas — achado ao vivo, 2026-12-02:
+  // 6 pedidos de representação de novembro (Carteira 5/Patrícia) sumiam do
+  // cache porque uma página dessa listagem, ao falhar, virava [] em vez de
+  // erro, e o loop de paginação tratava isso como fim da lista.
+  if (!data.retorno) {
+    throw new Error(`Resposta inesperada da Olist (pedidos.pesquisa.php, HTTP ${r.status})`);
+  }
+  return data.retorno.pedidos || [];
 }
 
 async function buscarTodosPedidos(tokenV2, situacao, marcador, dataInicial, dataFinal) {
@@ -437,6 +456,69 @@ async function buscarIdsCache(empresa, tipo, dataInicial, dataFinal) {
   return (Array.isArray(data) ? data : []).map(l => l.id_olist).filter(Boolean);
 }
 
+// Igual buscarIdsCache, mas devolve também a `data` já salva — usado só pra
+// pedido (representação/aguia), onde a "data" cacheada é a data_prevista do
+// pedido na Tiny, um campo editável a qualquer momento (diferente da emissão
+// de uma NF, que não muda depois de emitida). Precisa pra detectar deriva de
+// mês — ver corrigirDataPrevistaCache abaixo.
+async function buscarCacheIdData(empresa, tipo, dataInicial, dataFinal) {
+  const supaHost = SUPABASE_URL.replace("https://", "");
+  const isoInicial = paraIso(dataInicial);
+  const isoFinal = paraIso(dataFinal);
+  const r = await httpsRequest("GET", supaHost,
+    `/rest/v1/relatorio_cache?tipo=eq.${tipo}&empresa=eq.${empresa}&data=gte.${isoInicial}&data=lte.${isoFinal}&select=id_olist,data`,
+    null, supaHeaders);
+  const data = parseJSON(r.text);
+  const mapa = new Map();
+  (Array.isArray(data) ? data : []).forEach(l => { if (l.id_olist) mapa.set(String(l.id_olist), l.data); });
+  return mapa;
+}
+
+// Corrige só a coluna `data` de uma linha já cacheada (PATCH parcial, nunca
+// um upsert de linha inteira — upsertCacheLinha faria merge-duplicates e
+// apagaria cliente_cnpj/codigo/razao_social se não forem passados de novo).
+// Usada quando a data_prevista de um pedido muda na Tiny DEPOIS de já estar
+// cacheado sob o mês antigo — achado ao vivo, 2026-12-02: pedidos 1302/826
+// (Carteira 5) tinham data_prevista errada há meses (corrigida pelo Rafael
+// direto na Tiny); sem este fix, um pedido nessa situação ficaria preso pra
+// sempre no mês errado — o id continua "válido" (nunca vira idFicticio) e
+// já "está no cache" (nunca vira idFaltante), então nenhum dos dois
+// mecanismos de revalidação existentes o tocaria.
+async function corrigirDataPrevistaCache(empresa, tipo, idOlist, novaDataIso) {
+  const supaHost = SUPABASE_URL.replace("https://", "");
+  const payload = JSON.stringify({ data: novaDataIso });
+  await httpsRequest("PATCH", supaHost,
+    `/rest/v1/relatorio_cache?tipo=eq.${tipo}&empresa=eq.${empresa}&id_olist=eq.${idOlist}`,
+    payload, { ...supaHeaders, "Content-Length": Buffer.byteLength(payload), Prefer: "return=minimal" });
+}
+
+// Igual buscarCacheIdData, mas também traz `numero_nota` e `vendedor` — usada
+// por revalidarNotas pra casar com a tela de Alterações (alteracoes_relatorio)
+// e corrigir uma nota JÁ cacheada cujo vendedor foi corrigido manualmente
+// depois (a Olist não deixa editar o vendedor de uma NF já emitida — por
+// isso a correção só existe na nossa tela de Alterações, nunca na Tiny).
+async function buscarCacheNotasParaCorrecao(empresa, tipo, dataInicial, dataFinal) {
+  const supaHost = SUPABASE_URL.replace("https://", "");
+  const isoInicial = paraIso(dataInicial);
+  const isoFinal = paraIso(dataFinal);
+  const r = await httpsRequest("GET", supaHost,
+    `/rest/v1/relatorio_cache?tipo=eq.${tipo}&empresa=eq.${empresa}&data=gte.${isoInicial}&data=lte.${isoFinal}&select=id_olist,numero_nota,vendedor,data`,
+    null, supaHeaders);
+  const data = parseJSON(r.text);
+  return Array.isArray(data) ? data : [];
+}
+
+// PATCH parcial de vendedor/responsavel (e opcionalmente data) numa linha já
+// cacheada — mesmo cuidado de corrigirDataPrevistaCache (nunca um upsert de
+// linha inteira, que apagaria cliente_cnpj/codigo/razao_social).
+async function corrigirVendedorCache(empresa, tipo, idOlist, campos) {
+  const supaHost = SUPABASE_URL.replace("https://", "");
+  const payload = JSON.stringify(campos);
+  await httpsRequest("PATCH", supaHost,
+    `/rest/v1/relatorio_cache?tipo=eq.${tipo}&empresa=eq.${empresa}&id_olist=eq.${idOlist}`,
+    payload, { ...supaHeaders, "Content-Length": Buffer.byteLength(payload), Prefer: "return=minimal" });
+}
+
 // Data mais antiga já em cache pra essa empresa (qualquer tipo) — usada como
 // início da janela de revalidação (ver comentário acima), em vez de um número
 // fixo de dias. Uma nota cancelada DEPOIS de sair de uma janela fixa (ex: 45
@@ -509,8 +591,41 @@ async function revalidarNotas(tokenV2, empresa, tipoCache, tipoNotaOlist, dataIn
   const idsFicticios = idsCache.filter(id => !idsValidos.has(String(id)));
   await removerDoCachePorId(empresa, tipoCache, idsFicticios);
 
-  const faltantes = validas.filter(n => !idsCacheSet.has(String(n.id)) && dentroDosUltimosDias(n.data_emissao, JANELA_CATCHUP_FALTANTES_DIAS));
   const alteracoes = await buscarAlteracoes(tipoCache);
+
+  // Trava contra correção manual presa: a Olist não deixa editar o vendedor
+  // de uma NF já emitida (achado ao vivo, 2026-12-02 — notas 013631/013714
+  // com vendedor errado na própria NF, sem jeito de corrigir na Tiny), então
+  // a única saída é a tela de Alterações deste app (`alteracoes_relatorio`).
+  // Mas uma correção cadastrada lá DEPOIS que a nota já estava cacheada nunca
+  // era aplicada — só entrava em jogo pra nota nova (idsFaltantes), igual o
+  // mesmo tipo de bug já corrigido pra data_prevista de pedido (ver
+  // revalidarPedidos/corrigirDataPrevistaCache). Corrige vendedor (+
+  // responsavel) e, se também houver override de data, a data — PATCH
+  // parcial, nunca reescreve a linha inteira.
+  let corrigidos = 0;
+  if (Object.keys(alteracoes).length) {
+    const cacheLinhas = await buscarCacheNotasParaCorrecao(empresa, tipoCache, dataInicial, dataFinal);
+    const mapeamento = await buscarMapeamentoResponsavel();
+    for (const linha of cacheLinhas) {
+      const alt = alteracoes[normalizarNumero(linha.numero_nota)];
+      if (!alt) continue;
+      const campos = {};
+      if (alt.vendedor && alt.vendedor !== linha.vendedor) {
+        campos.vendedor = alt.vendedor;
+        campos.responsavel = resolverResponsavel(mapeamento, alt.vendedor, tipoCache);
+      }
+      if (alt.data_emissao && alt.data_emissao !== linha.data) {
+        campos.data = alt.data_emissao;
+      }
+      if (Object.keys(campos).length) {
+        await corrigirVendedorCache(empresa, tipoCache, linha.id_olist, campos);
+        corrigidos++;
+      }
+    }
+  }
+
+  const faltantes = validas.filter(n => !idsCacheSet.has(String(n.id)) && dentroDosUltimosDias(n.data_emissao, JANELA_CATCHUP_FALTANTES_DIAS));
   let adicionados = 0;
   const inicioCatchUp = Date.now();
   for (const n of faltantes) {
@@ -540,14 +655,21 @@ async function revalidarNotas(tokenV2, empresa, tipoCache, tipoNotaOlist, dataIn
       numero: n.numero, id: n.id,
       data: alt?.data_emissao ? formatarDataBR(alt.data_emissao) : detalhe.data_emissao,
       vendedor: vendedor || "Sem vendedor",
-      valor: parseFloat((tipoCache === "devolucao" ? detalhe.valor_nota : detalhe.valor) || 0),
+      // O detalhe de nota (nota.fiscal.obter.php) não tem campo "valor" — isso
+      // sempre existiu só na LISTAGEM (buscarTodasNotas, usada no coletor
+      // normal). O campo certo no detalhe é "valor_nota" (idêntico ao que já
+      // era usado pra devolução) — usar "valor" aqui sempre dava undefined,
+      // e parseFloat(undefined || 0) virava 0 silenciosamente. Achado ao
+      // vivo, 2026-12-02: NFs 013722 (R$1.748,30 real) e 013723 (R$580,01
+      // real) entraram no cache via este catch-up com valor R$0,00.
+      valor: parseFloat(detalhe.valor_nota || 0),
       clienteCnpj: cnpj, clienteCodigo,
       clienteRazaoSocial: detalhe.cliente?.nome || null,
     });
     adicionados++;
   }
 
-  return { removidos: idsFicticios.length, adicionados };
+  return { removidos: idsFicticios.length, adicionados, corrigidos };
 }
 
 async function revalidarNotasServico(tokenV2, empresa, dataInicial, dataFinal) {
@@ -558,8 +680,33 @@ async function revalidarNotasServico(tokenV2, empresa, dataInicial, dataFinal) {
   const idsFicticios = idsCache.filter(id => !idsValidos.has(String(id)));
   await removerDoCachePorId(empresa, "servico", idsFicticios);
 
-  const faltantes = validas.filter(n => !idsCacheSet.has(String(n.id)) && dentroDosUltimosDias(n.data_emissao, JANELA_CATCHUP_FALTANTES_DIAS));
   const alteracoes = await buscarAlteracoes("servico");
+
+  // Mesma trava de revalidarNotas (ver comentário lá) — correção manual de
+  // vendedor cadastrada depois da nota já estar cacheada.
+  let corrigidos = 0;
+  if (Object.keys(alteracoes).length) {
+    const cacheLinhas = await buscarCacheNotasParaCorrecao(empresa, "servico", dataInicial, dataFinal);
+    const mapeamento = await buscarMapeamentoResponsavel();
+    for (const linha of cacheLinhas) {
+      const alt = alteracoes[normalizarNumero(linha.numero_nota)];
+      if (!alt) continue;
+      const campos = {};
+      if (alt.vendedor && alt.vendedor !== linha.vendedor) {
+        campos.vendedor = alt.vendedor;
+        campos.responsavel = resolverResponsavel(mapeamento, alt.vendedor, "servico");
+      }
+      if (alt.data_emissao && alt.data_emissao !== linha.data) {
+        campos.data = alt.data_emissao;
+      }
+      if (Object.keys(campos).length) {
+        await corrigirVendedorCache(empresa, "servico", linha.id_olist, campos);
+        corrigidos++;
+      }
+    }
+  }
+
+  const faltantes = validas.filter(n => !idsCacheSet.has(String(n.id)) && dentroDosUltimosDias(n.data_emissao, JANELA_CATCHUP_FALTANTES_DIAS));
   let adicionados = 0;
   const inicioCatchUp = Date.now();
   for (const n of faltantes) {
@@ -583,7 +730,7 @@ async function revalidarNotasServico(tokenV2, empresa, dataInicial, dataFinal) {
     adicionados++;
   }
 
-  return { removidos: idsFicticios.length, adicionados };
+  return { removidos: idsFicticios.length, adicionados, corrigidos };
 }
 
 // tipoCache: "representacao" | "aguia" — reaproveita buscarTodosPedidos
@@ -601,10 +748,32 @@ async function revalidarPedidos(tokenV2, empresa, tipoCache, marcador, margemDia
   const fimBuscado = somarDiasBR(dataFinal, margemDias);
   const validos = await buscarTodosPedidos(tokenV2, "faturado", marcador, inicioBuscado, fimBuscado);
   const idsValidos = new Set(validos.map(p => String(p.id)));
-  const idsCache = await buscarIdsCache(empresa, tipoCache, dataInicial, dataFinal);
-  const idsCacheSet = new Set(idsCache.map(String));
-  const idsFicticios = idsCache.filter(id => !idsValidos.has(String(id)));
+  const cacheMapa = await buscarCacheIdData(empresa, tipoCache, dataInicial, dataFinal);
+  const idsCacheSet = new Set(cacheMapa.keys());
+  const idsFicticios = [...cacheMapa.keys()].filter(id => !idsValidos.has(id));
   await removerDoCachePorId(empresa, tipoCache, idsFicticios);
+
+  const alteracoes = await buscarAlteracoes(tipoCache);
+
+  // Trava contra deriva de mês: pedido já cacheado cuja data_prevista mudou
+  // na Tiny DEPOIS de já estar salvo (ex: operador corrige uma data prevista
+  // errada) nunca era revisitado — não vira idFicticio (o id continua
+  // válido) nem idFaltante (já "está no cache") — e ficava preso pra sempre
+  // no mês antigo. Corrige só a coluna `data`, nunca quando há um override
+  // manual (`alteracoes`), que sempre tem prioridade sobre data_prevista.
+  let corrigidos = 0;
+  for (const p of validos) {
+    const idStr = String(p.id);
+    const dataCacheIso = cacheMapa.get(idStr);
+    if (!dataCacheIso) continue;
+    const alt = alteracoes[normalizarNumero(p.numero)];
+    if (alt?.data_emissao) continue;
+    const dataRealIso = paraIso(p.data_prevista);
+    if (dataRealIso && dataRealIso !== dataCacheIso) {
+      await corrigirDataPrevistaCache(empresa, tipoCache, idStr, dataRealIso);
+      corrigidos++;
+    }
+  }
 
   const inicioPeriodo = parseDataBR(dataInicial);
   const fimPeriodo = parseDataBR(dataFinal);
@@ -614,7 +783,6 @@ async function revalidarPedidos(tokenV2, empresa, tipoCache, marcador, margemDia
     if (!dp || dp < inicioPeriodo || dp > fimPeriodo) return false;
     return dentroDosUltimosDias(p.data_prevista, JANELA_CATCHUP_FALTANTES_DIAS);
   });
-  const alteracoes = await buscarAlteracoes(tipoCache);
   let adicionados = 0;
   const inicioCatchUp = Date.now();
   for (const p of faltantes) {
@@ -638,7 +806,7 @@ async function revalidarPedidos(tokenV2, empresa, tipoCache, marcador, margemDia
     adicionados++;
   }
 
-  return { removidos: idsFicticios.length, adicionados };
+  return { removidos: idsFicticios.length, adicionados, corrigidos };
 }
 
 module.exports = {
