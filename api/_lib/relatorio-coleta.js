@@ -75,6 +75,27 @@ function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 // do nosso app — Mercos/Nuvemshop também consomem dele (ver CLAUDE.md,
 // "Rate limit Olist"), por isso o ritmo conservador (~metade do limite).
 const PACE_MS = 2000;
+// Orçamento de tempo pro catch-up de idsFaltantes de CADA tipo (produto,
+// devolucao, servico, representacao, aguia), dentro de revalidarNotas/
+// revalidarNotasServico/revalidarPedidos. Como a janela de revalidação agora
+// cobre a história INTEIRA do cache (ver buscarDataMaisAntigaCache), um
+// backlog grande de gaps nunca antes descobertos poderia, numa única
+// chamada, processar detalhe-por-item (pace de 2s cada) por tempo demais e
+// estourar o maxDuration de 300s da função — mesmo padrão de checkpoint já
+// usado em api/estoque-sync-diario.js/api/financeiro.js. Se não couber tudo
+// numa chamada, o que sobrar continua "faltante" e é retomado na próxima
+// (idempotente — nunca reprocessa o que já foi adicionado).
+const ORCAMENTO_CATCHUP_MS = 15000; // por tipo — rede de segurança de tempo (ver abaixo)
+// Catch-up de idsFaltantes só processa item com data dentro dos últimos N dias — a REMOÇÃO
+// de id inválido (idsFicticios) continua sem limite de data (cobre a história inteira, é só
+// listagem, barato). Testado ao vivo 2026-12-01: mesmo com ORCAMENTO_CATCHUP_MS por tipo,
+// revalidar a história inteira (~7 meses) sem filtro de data no catch-up estourou os 300s —
+// a listagem sozinha já é cara o bastante quando soma os 5 tipos, sem sobrar orçamento pra
+// processar item por item de um backlog de meses. Um gap bem antigo (tipo o de setembro,
+// achado só quando o Rafael comparou com o controle paralelo dele) continua precisando de
+// correção manual pontual quando descoberto — o catch-up automático cobre o caso do dia a dia
+// (nota cancelada ontem, pedido que entrou atrasado), não um histórico de meses.
+const JANELA_CATCHUP_FALTANTES_DIAS = 90;
 function parseJSON(text) { try { return JSON.parse(text); } catch { return {}; } }
 
 // A Olist usa códigos de erro diferentes pra "nenhum resultado" dependendo do
@@ -114,6 +135,18 @@ function somarDiasBR(dataStrBR, dias) {
   const dd = String(d.getDate()).padStart(2, "0");
   const mm = String(d.getMonth() + 1).padStart(2, "0");
   return `${dd}/${mm}/${d.getFullYear()}`;
+}
+
+// Usado pra limitar o catch-up de idsFaltantes a um horizonte recente (ver
+// JANELA_CATCHUP_FALTANTES_DIAS) — nunca pra decidir se uma nota/pedido é
+// válido ou não, só pra saber se vale a pena gastar orçamento de tempo
+// reprocessando o detalhe dele agora.
+function dentroDosUltimosDias(dataBR, dias) {
+  const d = parseDataBR(dataBR);
+  if (!d) return false;
+  const limite = new Date();
+  limite.setDate(limite.getDate() - dias);
+  return d >= limite;
 }
 
 function formatarDataBRDate(date) {
@@ -390,6 +423,24 @@ async function buscarIdsCache(empresa, tipo, dataInicial, dataFinal) {
   return (Array.isArray(data) ? data : []).map(l => l.id_olist).filter(Boolean);
 }
 
+// Data mais antiga já em cache pra essa empresa (qualquer tipo) — usada como
+// início da janela de revalidação (ver comentário acima), em vez de um número
+// fixo de dias. Uma nota cancelada DEPOIS de sair de uma janela fixa (ex: 45
+// dias) nunca mais seria revisitada e ficaria fantasma pra sempre (caso real:
+// nota 013282, cancelada na Olist meses depois de emitida — achada só porque
+// o Rafael reportou, não por nenhuma revalidação automática). Como a listagem
+// usada aqui é barata (sem detalhe por nota) e o volume total do cache é
+// pequeno (a few mil linhas no total, todos os tipos), revalidar a história
+// inteira todo dia é sustentável e fecha essa classe de bug de vez.
+async function buscarDataMaisAntigaCache(empresa) {
+  const supaHost = SUPABASE_URL.replace("https://", "");
+  const r = await httpsRequest("GET", supaHost,
+    `/rest/v1/relatorio_cache?empresa=eq.${empresa}&select=data&order=data.asc&limit=1`,
+    null, supaHeaders);
+  const data = parseJSON(r.text);
+  return Array.isArray(data) && data[0]?.data ? formatarDataBR(data[0].data) : null;
+}
+
 async function removerDoCachePorId(empresa, tipo, ids) {
   if (!ids.length) return;
   const supaHost = SUPABASE_URL.replace("https://", "");
@@ -399,37 +450,181 @@ async function removerDoCachePorId(empresa, tipo, ids) {
     null, { ...supaHeaders, Prefer: "return=minimal" });
 }
 
+// Upsert de UMA linha do cache (ao contrário de salvarNoCache, que apaga e
+// recria a janela inteira) — usado pelo catch-up de "idsFaltantes" abaixo,
+// pra completar um item que nunca chegou a ser salvo, sem arriscar nenhum
+// outro já correto na mesma janela. Resolve `responsavel` do mesmo jeito que
+// salvarNoCache, pra ficar idêntico a uma linha salva pelo caminho normal.
+async function upsertCacheLinha(empresa, tipo, linha) {
+  const supaHost = SUPABASE_URL.replace("https://", "");
+  const mapeamento = await buscarMapeamentoResponsavel();
+  const payload = JSON.stringify({
+    tipo, empresa,
+    numero_nota: String(linha.numero),
+    id_olist: linha.id ? String(linha.id) : null,
+    data: paraIso(linha.data),
+    vendedor: linha.vendedor,
+    responsavel: resolverResponsavel(mapeamento, linha.vendedor, tipo),
+    valor: linha.valor,
+    cliente_cnpj: linha.clienteCnpj || null,
+    cliente_codigo: linha.clienteCodigo || null,
+    cliente_razao_social: linha.clienteRazaoSocial || null,
+  });
+  await httpsRequest("POST", supaHost,
+    "/rest/v1/relatorio_cache?on_conflict=tipo,numero_nota,empresa",
+    payload, { ...supaHeaders, "Content-Length": Buffer.byteLength(payload), Prefer: "resolution=merge-duplicates,return=minimal" });
+}
+
 // tipoCache: "produto" | "devolucao"; tipoNotaOlist: "S" | "E" — reaproveita
 // buscarTodasNotas, que já filtra por situação válida na própria listagem.
+//
+// Além de remover nota inválida (idsFicticios, como sempre), agora também
+// REPÕE nota válida que nunca chegou a entrar no cache (idsFaltantes) — caso
+// real, 2026-12-01: nota 013282 (ghost cancelada) expôs que a revalidação só
+// olhava 45 dias (corrigido acima, buscarDataMaisAntigaCache), mas mesmo numa
+// janela maior ela só REMOVIA, nunca REPUNHA — uma nota que falhou na coleta
+// original (rate-limit, timeout) ficava faltando pra sempre. Catch-up busca o
+// detalhe só dos ids faltantes (poucos, na prática) e aplica a MESMA
+// classificação do coletor normal (coletarProdutosSync/coletarDevolucoesSync
+// em api/relatorios.js) antes de salvar — nunca grava sem reclassificar.
 async function revalidarNotas(tokenV2, empresa, tipoCache, tipoNotaOlist, dataInicial, dataFinal) {
   const validas = await buscarTodasNotas(tokenV2, tipoNotaOlist, dataInicial, dataFinal);
   const idsValidos = new Set(validas.map(n => String(n.id)));
   const idsCache = await buscarIdsCache(empresa, tipoCache, dataInicial, dataFinal);
+  const idsCacheSet = new Set(idsCache.map(String));
   const idsFicticios = idsCache.filter(id => !idsValidos.has(String(id)));
   await removerDoCachePorId(empresa, tipoCache, idsFicticios);
-  return idsFicticios.length;
+
+  const faltantes = validas.filter(n => !idsCacheSet.has(String(n.id)) && dentroDosUltimosDias(n.data_emissao, JANELA_CATCHUP_FALTANTES_DIAS));
+  const alteracoes = await buscarAlteracoes(tipoCache);
+  let adicionados = 0;
+  const inicioCatchUp = Date.now();
+  for (const n of faltantes) {
+    if (Date.now() - inicioCatchUp > ORCAMENTO_CATCHUP_MS) break;
+    await sleep(PACE_MS);
+    const detalhe = await buscarDetalheNotaFiscal(tokenV2, n.id);
+    if (!detalhe) continue;
+    if (tipoCache === "produto") {
+      if (temMarcador(detalhe, MARCADOR_VENDA_FUTURA_EXCLUIR)) continue;
+    } else if (tipoCache === "devolucao") {
+      if (!FINALIDADES_DEVOLUCAO.includes(String(detalhe.finalidade))) continue;
+    }
+    const alt = alteracoes[normalizarNumero(n.numero)];
+    let vendedor = alt?.vendedor;
+    if (!vendedor && tipoCache === "devolucao") {
+      const referencia = extrairReferenciaOrigem(detalhe.obs);
+      if (referencia) {
+        await sleep(400);
+        vendedor = await buscarVendedorDaNotaOrigem(tokenV2, referencia);
+      }
+    }
+    if (!vendedor) vendedor = detalhe.nome_vendedor;
+    let clienteCodigo = null;
+    const cnpj = detalhe.cliente?.cpf_cnpj || null;
+    if (cnpj) clienteCodigo = (await buscarClientePorCnpj(tokenV2, cnpj))?.codigo || null;
+    await upsertCacheLinha(empresa, tipoCache, {
+      numero: n.numero, id: n.id,
+      data: alt?.data_emissao ? formatarDataBR(alt.data_emissao) : detalhe.data_emissao,
+      vendedor: vendedor || "Sem vendedor",
+      valor: parseFloat((tipoCache === "devolucao" ? detalhe.valor_nota : detalhe.valor) || 0),
+      clienteCnpj: cnpj, clienteCodigo,
+      clienteRazaoSocial: detalhe.cliente?.nome || null,
+    });
+    adicionados++;
+  }
+
+  return { removidos: idsFicticios.length, adicionados };
 }
 
 async function revalidarNotasServico(tokenV2, empresa, dataInicial, dataFinal) {
   const validas = await buscarTodasNotasServico(tokenV2, dataInicial, dataFinal);
   const idsValidos = new Set(validas.map(n => String(n.id)));
   const idsCache = await buscarIdsCache(empresa, "servico", dataInicial, dataFinal);
+  const idsCacheSet = new Set(idsCache.map(String));
   const idsFicticios = idsCache.filter(id => !idsValidos.has(String(id)));
   await removerDoCachePorId(empresa, "servico", idsFicticios);
-  return idsFicticios.length;
+
+  const faltantes = validas.filter(n => !idsCacheSet.has(String(n.id)) && dentroDosUltimosDias(n.data_emissao, JANELA_CATCHUP_FALTANTES_DIAS));
+  const alteracoes = await buscarAlteracoes("servico");
+  let adicionados = 0;
+  const inicioCatchUp = Date.now();
+  for (const n of faltantes) {
+    if (Date.now() - inicioCatchUp > ORCAMENTO_CATCHUP_MS) break;
+    await sleep(PACE_MS);
+    const detalhe = await buscarDetalheNotaServico(tokenV2, n.id);
+    const descricao = detalhe?.servico?.descricao || "";
+    if (DESCRICOES_SERVICO_EXCLUIDAS.some(d => descricao.toLowerCase().includes(d))) continue;
+    const alt = alteracoes[normalizarNumero(n.numero)];
+    let clienteCodigo = null;
+    const cnpj = detalhe?.cliente?.cpf_cnpj || null;
+    if (cnpj) clienteCodigo = (await buscarClientePorCnpj(tokenV2, cnpj))?.codigo || null;
+    await upsertCacheLinha(empresa, "servico", {
+      numero: n.numero, id: n.id,
+      data: n.data_emissao,
+      vendedor: alt?.vendedor || n.nome_vendedor || "Sem vendedor",
+      valor: parseFloat(n.valor || 0),
+      clienteCnpj: cnpj, clienteCodigo,
+      clienteRazaoSocial: detalhe?.cliente?.nome || null,
+    });
+    adicionados++;
+  }
+
+  return { removidos: idsFicticios.length, adicionados };
 }
 
 // tipoCache: "representacao" | "aguia" — reaproveita buscarTodosPedidos
-// (situação "faturado" + marcador), sem buscar detalhe pedido a pedido.
+// (situação "faturado" + marcador), sem buscar detalhe pedido a pedido pra
+// decidir validade — só pra decidir se já tem NF própria (ver coletarPedidos-
+// MarcadosSync em api/relatorios.js, mesma regra). Caso real que motivou o
+// catch-up (2026-12-01): 9 pedidos de representação de setembro (799, 819,
+// 728, 835, 850, 752, 869, 806, 807) nunca tinham entrado no cache — a
+// revalidação só removia pedido inválido, nunca repunha um válido faltante,
+// então ficaram faltando por meses sem nenhum aviso (R$41.200,40 a menos no
+// total de Carteira 5, achado só porque o Rafael comparou com o controle
+// paralelo dele).
 async function revalidarPedidos(tokenV2, empresa, tipoCache, marcador, margemDias, dataInicial, dataFinal) {
   const inicioBuscado = somarDiasBR(dataInicial, -margemDias);
   const fimBuscado = somarDiasBR(dataFinal, margemDias);
   const validos = await buscarTodosPedidos(tokenV2, "faturado", marcador, inicioBuscado, fimBuscado);
   const idsValidos = new Set(validos.map(p => String(p.id)));
   const idsCache = await buscarIdsCache(empresa, tipoCache, dataInicial, dataFinal);
+  const idsCacheSet = new Set(idsCache.map(String));
   const idsFicticios = idsCache.filter(id => !idsValidos.has(String(id)));
   await removerDoCachePorId(empresa, tipoCache, idsFicticios);
-  return idsFicticios.length;
+
+  const inicioPeriodo = parseDataBR(dataInicial);
+  const fimPeriodo = parseDataBR(dataFinal);
+  const faltantes = validos.filter(p => {
+    if (idsCacheSet.has(String(p.id))) return false;
+    const dp = parseDataBR(p.data_prevista);
+    if (!dp || dp < inicioPeriodo || dp > fimPeriodo) return false;
+    return dentroDosUltimosDias(p.data_prevista, JANELA_CATCHUP_FALTANTES_DIAS);
+  });
+  const alteracoes = await buscarAlteracoes(tipoCache);
+  let adicionados = 0;
+  const inicioCatchUp = Date.now();
+  for (const p of faltantes) {
+    if (Date.now() - inicioCatchUp > ORCAMENTO_CATCHUP_MS) break;
+    await sleep(PACE_MS);
+    const detalhe = await buscarDetalhePedido(tokenV2, p.id);
+    const temNotaFiscal = !!(detalhe && Number(detalhe.id_nota_fiscal) > 0);
+    if (temNotaFiscal) continue;
+    const alt = alteracoes[normalizarNumero(p.numero)];
+    let clienteCodigo = null;
+    const cnpj = detalhe?.cliente?.cpf_cnpj || null;
+    if (cnpj) clienteCodigo = (await buscarClientePorCnpj(tokenV2, cnpj))?.codigo || null;
+    await upsertCacheLinha(empresa, tipoCache, {
+      numero: p.numero, id: p.id,
+      data: alt?.data_emissao ? formatarDataBR(alt.data_emissao) : p.data_prevista,
+      vendedor: alt?.vendedor || p.nome_vendedor || "Sem vendedor",
+      valor: parseFloat(p.valor || 0),
+      clienteCnpj: cnpj, clienteCodigo,
+      clienteRazaoSocial: detalhe?.cliente?.nome || null,
+    });
+    adicionados++;
+  }
+
+  return { removidos: idsFicticios.length, adicionados };
 }
 
 module.exports = {
@@ -445,5 +640,6 @@ module.exports = {
   buscarTodosPedidos, buscarDetalhePedido,
   extrairReferenciaOrigem, buscarVendedorDaNotaOrigem,
   salvarNoCache,
+  buscarDataMaisAntigaCache,
   revalidarNotas, revalidarNotasServico, revalidarPedidos,
 };

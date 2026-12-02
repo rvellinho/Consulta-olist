@@ -18,6 +18,7 @@ const {
   buscarTodosPedidos, buscarDetalhePedido,
   extrairReferenciaOrigem, buscarVendedorDaNotaOrigem,
   salvarNoCache,
+  buscarDataMaisAntigaCache,
   revalidarNotas, revalidarNotasServico, revalidarPedidos,
 } = lib;
 
@@ -36,20 +37,31 @@ const DIAS_JANELA_DIARIA = 7;
 // janela de 7 dias — caso real, ver CLAUDE.md "Relatório de Vendas"). Só usa
 // as listagens (já trazem a situação), sem detalhe nota a nota, então dá pra
 // olhar uma janela bem mais larga sem pesar no tempo de execução.
-const DIAS_JANELA_REVALIDACAO = 45;
+//
+// Até 2026-12-01 isso era um número fixo de dias (45) — mas uma nota cancelada
+// DEPOIS de sair dessa janela nunca mais era revisitada e ficava fantasma pra
+// sempre (caso real: nota 013282, emitida 11/09, cancelada na Olist meses
+// depois — só achada porque o Rafael reportou). Como o volume total do cache
+// é pequeno, a janela agora cobre a história INTEIRA já cacheada (desde a
+// data mais antiga salva), sem limite fixo — ver buscarDataMaisAntigaCache.
+const DIAS_JANELA_REVALIDACAO_FALLBACK = 45; // só usado se o cache estiver vazio (empresa nova)
 
 async function revalidarCacheSync(tokenV2, empresa, dataInicial, dataFinal) {
-  const removidos = {};
-  removidos.produto = await revalidarNotas(tokenV2, empresa, "produto", "S", dataInicial, dataFinal);
+  // Cada revalidar* agora devolve {removidos, adicionados} — "adicionados" é
+  // o catch-up de idsFaltantes (nota/pedido válido que nunca entrou no cache
+  // por alguma falha de coleta — ver comentário em revalidarNotas/
+  // revalidarPedidos, api/_lib/relatorio-coleta.js).
+  const resultado = {};
+  resultado.produto = await revalidarNotas(tokenV2, empresa, "produto", "S", dataInicial, dataFinal);
   await sleep(PACE_MS);
-  removidos.devolucao = await revalidarNotas(tokenV2, empresa, "devolucao", "E", dataInicial, dataFinal);
+  resultado.devolucao = await revalidarNotas(tokenV2, empresa, "devolucao", "E", dataInicial, dataFinal);
   await sleep(PACE_MS);
-  removidos.servico = await revalidarNotasServico(tokenV2, empresa, dataInicial, dataFinal);
+  resultado.servico = await revalidarNotasServico(tokenV2, empresa, dataInicial, dataFinal);
   await sleep(PACE_MS);
-  removidos.representacao = await revalidarPedidos(tokenV2, empresa, "representacao", MARCADOR_REPRESENTACAO, MARGEM_DIAS_REPRESENTACAO, dataInicial, dataFinal);
+  resultado.representacao = await revalidarPedidos(tokenV2, empresa, "representacao", MARCADOR_REPRESENTACAO, MARGEM_DIAS_REPRESENTACAO, dataInicial, dataFinal);
   await sleep(PACE_MS);
-  removidos.aguia = await revalidarPedidos(tokenV2, empresa, "aguia", MARCADOR_AGUIA, MARGEM_DIAS_AGUIA, dataInicial, dataFinal);
-  return removidos;
+  resultado.aguia = await revalidarPedidos(tokenV2, empresa, "aguia", MARCADOR_AGUIA, MARGEM_DIAS_AGUIA, dataInicial, dataFinal);
+  return resultado;
 }
 
 async function coletarProdutosSync(tokenV2, dataInicial, dataFinal) {
@@ -179,6 +191,7 @@ async function executarSyncDiario(req, res) {
     return res.status(401).json({ erro: "não autorizado" });
   }
 
+  const inicioExecucao = Date.now();
   try {
     const empresa = String(req.query.empresa || "rampa").toLowerCase();
     const { tokenV2 } = getConfigEmpresa(empresa);
@@ -199,14 +212,33 @@ async function executarSyncDiario(req, res) {
     await salvarNoCache(empresa, "servico", dataInicial, dataFinal, servicos);
     await salvarNoCache(empresa, "representacao", dataInicial, dataFinal, representacao);
 
-    const dataInicialRevalidacao = somarDiasBR(hoje, -DIAS_JANELA_REVALIDACAO);
-    const removidos = await revalidarCacheSync(tokenV2, empresa, dataInicialRevalidacao, dataFinal);
+    // Guarda de orçamento: a coleta diária acima (volume da semana, fora do nosso controle)
+    // pode sozinha consumir boa parte dos 300s da função (medido ao vivo 2026-12-01: ~177s
+    // numa semana de volume normal) — sem essa checagem, a revalidação (listagem + catch-up)
+    // entraria em cima disso e poderia estourar o maxDuration. Se sobrar pouco tempo, pula a
+    // revalidação dessa vez (a próxima chamada do cron, no dia seguinte, tenta de novo — nunca
+    // é "perdida", só adiada) em vez de arriscar a função inteira ser matada no meio.
+    const ORCAMENTO_TOTAL_MS = 280000; // folga de 20s sob os 300s do maxDuration
+    const TEMPO_MINIMO_REVALIDACAO_MS = 30000;
+    const tempoRestante = ORCAMENTO_TOTAL_MS - (Date.now() - inicioExecucao);
+
+    let dataInicialRevalidacao = null;
+    let removidos = null;
+    let revalidacaoPulada = false;
+    if (tempoRestante >= TEMPO_MINIMO_REVALIDACAO_MS) {
+      dataInicialRevalidacao = (await buscarDataMaisAntigaCache(empresa)) || somarDiasBR(hoje, -DIAS_JANELA_REVALIDACAO_FALLBACK);
+      removidos = await revalidarCacheSync(tokenV2, empresa, dataInicialRevalidacao, dataFinal);
+    } else {
+      revalidacaoPulada = true;
+    }
 
     return res.status(200).json({
       ok: true,
       periodo: { dataInicial, dataFinal },
       contagens: { produtos: produtos.length, aguia: aguia.length, devolucoes: devolucoes.length, servicos: servicos.length, representacao: representacao.length },
-      revalidacao: { periodo: { dataInicial: dataInicialRevalidacao, dataFinal }, removidos },
+      revalidacao: revalidacaoPulada
+        ? { pulada: true, motivo: "coleta diária consumiu o orçamento de tempo desta chamada" }
+        : { periodo: { dataInicial: dataInicialRevalidacao, dataFinal }, removidos },
     });
   } catch (e) {
     return res.status(500).json({ erro: e.message, stack: e.stack });

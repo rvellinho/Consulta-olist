@@ -1017,6 +1017,68 @@ padrão delete-then-insert em si continua sem correção definitiva (ver bug aci
 período fora da janela de 45 dias de revalidação que sofra uma falha de coleta no meio fica
 invisível até alguém notar o número errado e pedir pra conferir, como aconteceu aqui.
 
+### Revalidação passa a REPOR nota/pedido faltante, não só remover inválido — fecha a causa raiz dos 3 buracos acima (achado e corrigido, 2026-12-01)
+No mesmo dia da correção do buraco de setembro (14-15/09, acima), dois novos casos reais do
+MESMO padrão apareceram, confirmando que o problema nunca foi um incidente pontual:
+
+- **Nota 013282 (produto, Rampa)**: cancelada na Olist (`situacao: "3"`, confirmado ao vivo),
+  mas ainda contando como venda válida no relatório — R$6.080,00, 11/09/2026. A revalidação de
+  situação (ver "Revalidação de situação" e "Bug: buraco de setembro" acima) só olhava os
+  últimos 45 dias **a partir de hoje** — como hoje é 01/12 e a nota é de 11/09 (81 dias atrás),
+  ela tinha saído dessa janela há semanas e nunca mais foi reconferida, mesmo tendo sido
+  cancelada bem depois de emitida.
+- **9 pedidos de representação de setembro nunca entraram no cache**: 799, 819, 728, 835, 850,
+  752, 869 (Patrícia Curvello/Carteira 5) e 806, 807 (Rafael Vellinho/Carteira 4) — confirmados
+  ao vivo na Tiny (situação "Faturado", sem NF própria, dentro da janela normal de
+  representação) mas ausentes de `relatorio_cache`. Achado porque o Rafael comparou o total de
+  Carteira 5 com o controle paralelo dele: R$196.807,64 no app vs. R$238.008,04 na Olist — gap de
+  exatamente R$41.200,40, batendo com a soma dos 7 pedidos da Patrícia que faltavam. Mesma
+  causa-raiz dos outros 2 buracos de representação já documentados (outubro, 12 pedidos;
+  setembro 14-15, 3 pedidos) — uma falha de coleta que nunca foi reconferida depois.
+
+**Causa raiz, agora resolvida de vez**: a revalidação (`revalidarNotas`/`revalidarNotasServico`/
+`revalidarPedidos`, `api/_lib/relatorio-coleta.js`) sempre só REMOVIA id que ficou inválido
+(`idsFicticios`) — nunca REPUNHA um id válido que nunca tinha entrado no cache (`idsFaltantes`).
+Então toda vez que a coleta original falhava no meio (rate-limit, timeout — mesmo padrão de
+sempre), o buraco só era fechado se alguém notasse e pedisse uma recoleta manual, como aconteceu
+nos 3 casos acima. **Duas correções, as duas em `api/_lib/relatorio-coleta.js` /
+`api/relatorios.js`**:
+
+1. **Janela de revalidação sem limite fixo** (`buscarDataMaisAntigaCache`, substitui o
+   `DIAS_JANELA_REVALIDACAO = 45` fixo): a cada sync diário, a janela de revalidação passa a
+   cobrir a história INTEIRA já salva em `relatorio_cache` pra aquela empresa (da data mais
+   antiga salva até hoje), não mais só os últimos 45 dias. Viável porque a listagem usada aqui é
+   barata (sem detalhe por nota) e o volume total do cache é pequeno (~1600 linhas em 7 meses) —
+   testado ao vivo: rodou em poucos segundos cobrindo 14/05 a 01/12 e já removeu sozinho mais uma
+   nota cancelada que ninguém tinha reportado ainda.
+2. **Catch-up de `idsFaltantes`**: as 3 funções de revalidação agora também comparam
+   `idsValidos` (da listagem Olist) contra `idsCache` e, pra cada id válido que nunca entrou no
+   cache, buscam o detalhe e aplicam a MESMA classificação do coletor normal (exclusão de venda
+   futura por `temMarcador`, finalidade de devolução, descrição de serviço excluído, checagem de
+   NF própria em representação/aguia) antes de salvar — nunca grava sem reclassificar. Usa um
+   upsert de UMA linha só (`upsertCacheLinha`, `on_conflict=tipo,numero_nota,empresa` — chave
+   real confirmada via SQL), diferente do `salvarNoCache` existente (que apaga e recria a janela
+   inteira) — assim não arrisca nenhuma linha já correta na mesma janela.
+
+Cada função agora devolve `{removidos, adicionados}` em vez de só um número — o endpoint
+`?acao=sync-diario` reporta os dois nos logs/resposta, então uma reposição automática fica
+visível (não só a remoção, como antes).
+
+**Correção manual imediata nesta sessão** (antes do fix de código acima estar em produção): nota
+013282 removida direto do cache (SQL), os 9 pedidos de representação inseridos manualmente com
+os dados reais da Tiny (cliente, código, vendedor, responsável) — Carteira 5 de setembro voltou
+a bater exatamente com a Olist (R$238.008,04). **Resíduo não explicado**: o controle paralelo do
+Rafael aponta R$240.368,04 pra Carteira 5 em setembro — R$2.360 acima do que a Olist mostra pra
+"faturado + marcador rep + sem NF própria" hoje; não investigado a fundo nesta sessão (pode ser
+timing de quando ele conferiu, ou um pedido que mudou de situação depois) — vale conferir se
+persistir.
+
+**Lição, a mesma de outros itens deste arquivo (ver "Erros conhecidos" nº 11/12), só que agora
+fechada pra Relatório de Vendas**: qualquer mecanismo de revalidação que só sabe REMOVER o que
+ficou inválido, sem nunca REPOR o que ficou faltando, deixa a mesma classe de buraco se repetir
+pra sempre — a correção real não é "recolher de novo quando alguém notar", é o catch-up rodar
+sozinho todo dia.
+
 ### Bug: 12 pedidos de representação de outubro faltando no cache (achado e corrigido, 2026-11-23)
 Mesma causa-raiz do bug acima (buraco por delete-then-insert não atômico), mas no tipo
 `representação`, achado de um jeito diferente: o Rafael mandou a lista de vendas de representação
@@ -2542,6 +2604,15 @@ era exposição teórica.
     em cima — o primeiro upsert dessa mistura quebra inteiro (`PGRST102`). Qualquer buffer
     compartilhado entre fases de formato diferente precisa de um flush explícito na transição, não
     só nos próprios checkpoints de cada fase
+16. **Revalidação que só REMOVE id inválido, nunca REPÕE id válido faltante** → ver
+    "Revalidação passa a REPOR nota/pedido faltante" no Relatório de Vendas. Uma falha de coleta
+    (rate-limit, timeout) deixava nota/pedido de fora do cache pra sempre — a revalidação de
+    situação só comparava pra remover o que tinha ficado inválido, nunca pra repor o que faltava
+    (`idsFaltantes = idsValidos - idsCache`), então o mesmo buraco se repetiu 3 vezes
+    (representação de outubro, produto+representação de 14-15/09, representação de 9 pedidos de
+    setembro) antes de ser corrigido na raiz. Qualquer revalidação contra uma listagem "fonte da
+    verdade" precisa comparar nos dois sentidos — o que sobra (inválido, remover) E o que falta
+    (válido, repor) — nunca só um lado
 
 ---
 
