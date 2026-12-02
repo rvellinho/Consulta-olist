@@ -185,6 +185,20 @@ async function anexarCodigoClienteSync(tokenV2, linhas) {
   return linhas;
 }
 
+async function marcarTentativaCache(empresa) {
+  const supaHost = SUPABASE_URL.replace("https://", "");
+  const payload = JSON.stringify({ ultima_tentativa_em: new Date().toISOString(), ultimo_erro: null });
+  await httpsRequest("PATCH", supaHost, `/rest/v1/relatorio_cache_status?empresa=eq.${empresa}`,
+    payload, { ...supaHeaders, "Content-Length": Buffer.byteLength(payload), Prefer: "return=minimal" });
+}
+
+async function registrarErroCache(empresa, mensagem) {
+  const supaHost = SUPABASE_URL.replace("https://", "");
+  const payload = JSON.stringify({ ultimo_erro: String(mensagem).slice(0, 2000) });
+  await httpsRequest("PATCH", supaHost, `/rest/v1/relatorio_cache_status?empresa=eq.${empresa}`,
+    payload, { ...supaHeaders, "Content-Length": Buffer.byteLength(payload), Prefer: "return=minimal" });
+}
+
 async function executarSyncDiario(req, res) {
   // Protege contra chamadas externas — só o cron da Vercel (ou um admin com o segredo) pode acionar.
   const segredo = process.env.CRON_SECRET;
@@ -193,32 +207,53 @@ async function executarSyncDiario(req, res) {
   }
 
   const inicioExecucao = Date.now();
+  const empresa = String(req.query.empresa || "rampa").toLowerCase();
   try {
-    const empresa = String(req.query.empresa || "rampa").toLowerCase();
-    const { tokenV2 } = getConfigEmpresa(empresa);
+    // Grava a tentativa (e limpa o erro anterior) ANTES de qualquer chamada à Olist —
+    // mesmo padrão de estoque_sync_status/financeiro_sync_status, pra sempre ter um
+    // rastro de "quando foi chamado pela última vez", mesmo que falhe logo na primeira
+    // linha (ver CLAUDE.md "Falha silenciosa do cron diário").
+    await marcarTentativaCache(empresa);
 
+    const { tokenV2 } = getConfigEmpresa(empresa);
     const hoje = hojeBR();
     const dataInicial = somarDiasBR(hoje, -DIAS_JANELA_DIARIA);
     const dataFinal = hoje;
 
-    const produtos = await anexarCodigoClienteSync(tokenV2, await coletarProdutosSync(tokenV2, dataInicial, dataFinal));
-    const aguia = await anexarCodigoClienteSync(tokenV2, await coletarPedidosMarcadosSync(tokenV2, MARCADOR_AGUIA, MARGEM_DIAS_AGUIA, dataInicial, dataFinal, "aguia"));
-    const devolucoes = await anexarCodigoClienteSync(tokenV2, await coletarDevolucoesSync(tokenV2, dataInicial, dataFinal));
-    const servicos = await anexarCodigoClienteSync(tokenV2, await coletarServicosSync(tokenV2, dataInicial, dataFinal));
-    const representacao = await anexarCodigoClienteSync(tokenV2, await coletarPedidosMarcadosSync(tokenV2, MARCADOR_REPRESENTACAO, MARGEM_DIAS_REPRESENTACAO, dataInicial, dataFinal, "representacao"));
+    // Cada tipo é coletado E salvo dentro do seu próprio try/catch — até 2026-12-02 os
+    // 5 eram coletados em sequência e só salvos no final, todos juntos: uma falha em
+    // QUALQUER um (ex: rate-limit no meio da coleta de serviços) descartava os outros 4
+    // que já tinham sido coletados com sucesso na mesma chamada. Achado ao vivo: a TF
+    // ficou dias sem nenhum produto/serviço novo no cache por causa disso — uma falha
+    // recorrente na coleta de serviços também apagava o progresso de produtos daquele
+    // dia, todo santo dia, até alguém notar o buraco.
+    const tiposParaColetar = [
+      ["produto", async () => anexarCodigoClienteSync(tokenV2, await coletarProdutosSync(tokenV2, dataInicial, dataFinal))],
+      ["aguia", async () => anexarCodigoClienteSync(tokenV2, await coletarPedidosMarcadosSync(tokenV2, MARCADOR_AGUIA, MARGEM_DIAS_AGUIA, dataInicial, dataFinal, "aguia"))],
+      ["devolucao", async () => anexarCodigoClienteSync(tokenV2, await coletarDevolucoesSync(tokenV2, dataInicial, dataFinal))],
+      ["servico", async () => anexarCodigoClienteSync(tokenV2, await coletarServicosSync(tokenV2, dataInicial, dataFinal))],
+      ["representacao", async () => anexarCodigoClienteSync(tokenV2, await coletarPedidosMarcadosSync(tokenV2, MARCADOR_REPRESENTACAO, MARGEM_DIAS_REPRESENTACAO, dataInicial, dataFinal, "representacao"))],
+    ];
 
-    await salvarNoCache(empresa, "produto", dataInicial, dataFinal, produtos);
-    await salvarNoCache(empresa, "aguia", dataInicial, dataFinal, aguia);
-    await salvarNoCache(empresa, "devolucao", dataInicial, dataFinal, devolucoes);
-    await salvarNoCache(empresa, "servico", dataInicial, dataFinal, servicos);
-    await salvarNoCache(empresa, "representacao", dataInicial, dataFinal, representacao);
+    const contagens = {};
+    const erros = {};
+    for (const [tipo, coletar] of tiposParaColetar) {
+      try {
+        const linhas = await coletar();
+        await salvarNoCache(empresa, tipo, dataInicial, dataFinal, linhas);
+        contagens[tipo] = linhas.length;
+      } catch (e) {
+        erros[tipo] = e.message;
+      }
+    }
 
     // Guarda de orçamento: a coleta diária acima (volume da semana, fora do nosso controle)
     // pode sozinha consumir boa parte dos 300s da função (medido ao vivo 2026-12-01: ~177s
     // numa semana de volume normal) — sem essa checagem, a revalidação (listagem + catch-up)
     // entraria em cima disso e poderia estourar o maxDuration. Se sobrar pouco tempo, pula a
-    // revalidação dessa vez (a próxima chamada do cron, no dia seguinte, tenta de novo — nunca
-    // é "perdida", só adiada) em vez de arriscar a função inteira ser matada no meio.
+    // revalidação dessa vez (a próxima chamada do cron, mais tarde no mesmo dia ou amanhã,
+    // tenta de novo — nunca é "perdida", só adiada) em vez de arriscar a função inteira ser
+    // matada no meio.
     const ORCAMENTO_TOTAL_MS = 280000; // folga de 20s sob os 300s do maxDuration
     const TEMPO_MINIMO_REVALIDACAO_MS = 30000;
     const tempoRestante = ORCAMENTO_TOTAL_MS - (Date.now() - inicioExecucao);
@@ -227,21 +262,31 @@ async function executarSyncDiario(req, res) {
     let removidos = null;
     let revalidacaoPulada = false;
     if (tempoRestante >= TEMPO_MINIMO_REVALIDACAO_MS) {
-      dataInicialRevalidacao = (await buscarDataMaisAntigaCache(empresa)) || somarDiasBR(hoje, -DIAS_JANELA_REVALIDACAO_FALLBACK);
-      removidos = await revalidarCacheSync(tokenV2, empresa, dataInicialRevalidacao, dataFinal);
+      try {
+        dataInicialRevalidacao = (await buscarDataMaisAntigaCache(empresa)) || somarDiasBR(hoje, -DIAS_JANELA_REVALIDACAO_FALLBACK);
+        removidos = await revalidarCacheSync(tokenV2, empresa, dataInicialRevalidacao, dataFinal);
+      } catch (e) {
+        erros.revalidacao = e.message;
+      }
     } else {
       revalidacaoPulada = true;
+    }
+
+    if (Object.keys(erros).length) {
+      await registrarErroCache(empresa, JSON.stringify(erros));
     }
 
     return res.status(200).json({
       ok: true,
       periodo: { dataInicial, dataFinal },
-      contagens: { produtos: produtos.length, aguia: aguia.length, devolucoes: devolucoes.length, servicos: servicos.length, representacao: representacao.length },
+      contagens,
+      erros: Object.keys(erros).length ? erros : undefined,
       revalidacao: revalidacaoPulada
         ? { pulada: true, motivo: "coleta diária consumiu o orçamento de tempo desta chamada" }
         : { periodo: { dataInicial: dataInicialRevalidacao, dataFinal }, removidos },
     });
   } catch (e) {
+    try { await registrarErroCache(empresa, e.message); } catch (_) {}
     return res.status(500).json({ erro: e.message, stack: e.stack });
   }
 }

@@ -2647,6 +2647,40 @@ espaçamento de pelo menos ~15-20min entre qualquer par de chamadas. Horários f
 empresa, intercaladas com os 2 impostos) 04:55-08:25. O último horário (financeiro TF, 5ª chamada)
 cai às 08:25 UTC = 05:25 BRT — dentro da janela, com folga antes das 06h.
 
+### Relatório de Vendas: falha em 1 tipo descartava os outros 4 já coletados na mesma chamada (achado e corrigido, 2026-12-02)
+Rafael reportou TF com vendas de produto faltando em novembro e notas de serviço zeradas. Achado:
+`relatorio_cache` da TF tinha produto só até 25/11 (nada de 26/11 a 02/12) e **zero** linhas de
+serviço em novembro inteiro — mesmo a TF tendo tido serviço normal em setembro/outubro.
+
+Causa: `executarSyncDiario` (`api/relatorios.js`) coletava os 5 tipos (produto, águia, devolução,
+serviço, representação) em sequência, guardando cada um numa variável, e só chamava `salvarNoCache`
+pra todos **depois que os 5 tivessem sucesso**. Se qualquer um deles lançasse erro no meio (ex:
+rate-limit da Olist durante a coleta de serviço), a exceção pulava direto pro `catch` final — os
+outros tipos que já tinham sido coletados com sucesso na mesma chamada (produto incluído) nunca
+eram salvos, porque a função nunca chegava nas linhas de `salvarNoCache`. Isso também explica por
+que o cache da TF não teve NENHUM tipo novo desde 25/11: uma vez que esse padrão começa a falhar
+(rate-limit, instabilidade pontual da Olist), ele se repete todo dia, sempre descartando tudo —
+mesma categoria de bug já documentada várias vezes neste arquivo (ver "Erros conhecidos"), só que
+aqui a unidade perdida não é uma linha, é a chamada inteira.
+
+**Corrigido**: cada tipo agora é coletado E salvo dentro do seu próprio `try/catch`, independente
+dos outros 4 — uma falha num tipo só marca aquele tipo como erro na resposta (`erros: {tipo:
+mensagem}`) e não impede os demais de serem salvos. Testado ao vivo rodando os dois: TF completou
+os 5 tipos sem erro (produto 53, serviço 26 pra janela 25/11-02/12, revalidação de 01/09 até hoje
+sem nenhuma nota perdida/faltante) — dados já corrigidos em produção. Rampa, na mesma rodada,
+bateu de verdade num rate-limit real da Olist (consequência do volume de testes desta sessão) nos
+tipos serviço/representação/revalidação — e, com o fix, produto/águia/devolução **ainda assim
+foram salvos** (prova ao vivo de que o isolamento funciona: antes desse fix, essa mesma chamada
+teria descartado os 3 que já tinham funcionado).
+
+**Também implementado** (pendência antiga do plano de confiabilidade de Relatórios, nunca feita
+antes): `relatorio_cache_status` ganhou `ultima_tentativa_em`/`ultimo_erro` (migration aplicada),
+gravados a cada chamada do sync diário — `ultima_tentativa_em` (limpando `ultimo_erro`) antes de
+qualquer chamada à Olist, e `ultimo_erro` com o resumo dos tipos que falharam (ou no catch fatal).
+Mesmo padrão já usado em `estoque_sync_status`/`financeiro_sync_status` — agora esse rastro
+sobrevive à expiração do log da Vercel (1h no Hobby), em vez de só aparecer como erro 500 sem
+deixar vestígio em lugar nenhum consultável depois.
+
 ---
 
 ## RLS (Row Level Security) nas 16 tabelas do projeto — ligado (2026-11-24)
