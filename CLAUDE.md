@@ -1682,6 +1682,113 @@ conta no cálculo quanto pra eventuais auditorias futuras:
   corrigir manualmente na Tiny quando fizer diferença de mês — nunca tentar adivinhar/corrigir
   sozinho qual é a data "certa".
 
+#### Caso real rastreado de ponta a ponta: 10 un. de diferença em NAV251610 (TF, setembro/2026) — os dois padrões de divergência confirmados com números exatos (2026-12-03)
+Rafael colou o relatório de "Entradas e Saídas de Estoque" da própria Tiny pra um produto (NAV251610,
+TF — Compensado Naval Virola 2,50m x 1,60m, 10mm) e pediu pra entender uma diferença de 10 unidades
+entre entradas/saídas e o saldo final de setembro. Reconstruindo a planilha colada cronologicamente
+(encadeando saldo mês a mês), ela bate **exatamente** com `estoque_saldo_mensal` em todos os 4 meses
+testados (ago=17, set=8, out=17, nov=17) — confirma que o relatório manual da Tiny é confiável como
+fonte de verdade pra conferência. Comparado contra `estoque_movimentos_mensal`/`montarCmvParalelo`:
+nosso calculado pra setembro dava `17 (inicial) + 18 (compras) − 17 (vendas) = 18`, contra o real 8 —
+10 unidades de diferença, causada por 2 fatores distintos, cada um confirmado com números exatos:
+
+1. **9 un. — compra classificada no mês errado por divergência entre `data` da OC e a entrada física
+   manual no estoque.** O pedido de compra nº 52 (TF) tem `data=2026-09-30` (confirmado em
+   `olist_ordens_compra`) — por isso nosso sistema conta essas 9 unidades em setembro — mas a entrada
+   física de estoque (lançamento manual, planilha colada pelo Rafael) só aconteceu em **01/10**, batendo
+   exatamente com o `data_prevista=2026-10-01` do mesmo pedido. É o mesmo padrão já documentado acima
+   ("Convenção interna sobre datas"), agora com um caso real e valores exatos por trás. **Decisão do
+   Rafael pra este caso**: a `data` da OC (30/09) é a correta (data de emissão de NF vinda da Rampa,
+   que ele não quer mexer) — ele vai corrigir a **data de entrada manual no módulo de estoque** (não a
+   OC) pra trazê-la de volta pra setembro, e reimportar o saldo de setembro depois (`estoque-saldo-
+   importar`) — nenhuma mudança de código necessária aqui, porque `buscarOrdensCompraAtendidasDoMes`
+   já classifica pela `data` da OC (30/09, que permanece correta e inalterada).
+2. **1 un. — baixa de "produção de fracionados" nunca é capturada (gap estrutural novo, sem solução
+   de código).** Uma saída de 1 unidade em 14/09, motivo "produção de fracionados", reduz o estoque
+   físico de verdade mas nunca gera nota fiscal — e `estoque_movimentos_mensal` só conta "vendas" vindas
+   de nota (V2). **Explicação do Rafael**: esse SKU (chapa inteira) é cortado fisicamente em peças
+   menores, que entram como um SKU diferente (menor) — "no final das contas, um movimento anula o
+   outro", só que em produtos DIFERENTES: a chapa-mãe perde 1 unidade sem nenhuma nota/pedido
+   correspondente, e o SKU fracionado ganha unidades do mesmo jeito (sem nota nem pedido de compra do
+   lado dele também) — os dois lados ficam com uma diferença residual permanente e espelhada (sinal
+   contrário), que nenhum ajuste de data resolve, porque não existe documento (nota ou OC) nenhum por
+   trás desse movimento em qualquer um dos dois SKUs. **Decisão do Rafael**: aceito como diferença
+   residual esperada, sem necessidade de correção — mesma categoria de "o que um caminho capta e o
+   outro não" já documentada em "CMV em R$ comparável ao CMV do DRE" acima, só que entre SKUs
+   fracionados, não entre DRE/estoque.
+- **Lição**: o relatório de movimentação manual da Tiny (`Entradas e Saídas de Estoque`, exportado
+  produto a produto) é uma fonte de verdade independente e confiável pra depurar uma diferença
+  específica do CMV Paralelo — encadear seu saldo cronologicamente contra `estoque_saldo_mensal` já
+  importado confirma ou refuta rapidamente se o problema é na classificação de mês (compra/venda) ou
+  num tipo de movimento que o relatório simplesmente não modela (produção/fracionamento, ajuste manual
+  de balanço, etc.).
+
+### Classificação de compras passa a usar `data_prevista`, não `data` (emissão) — + ferramenta de ajuste manual de data (OC e CTe) (2026-12-03)
+
+Logo depois do caso NAV251610 acima, o Rafael achou outro caso real do mesmo padrão (OC 44, TF,
+SL MATERIAIS PARA MOVEIS LTDA, R$2.907,00): `data` (emissão) = 27/08/2026, `data_prevista`
+(previsão de entrega) = 03/09/2026 — como a classificação de mês até aqui usava só `data`,
+essa compra caía em agosto, mas o pedido nunca tinha sido nem entregue/recebido antes de
+setembro. Pedido dele: **"caso estejam divergente, o mais provável é que a data de previsto
+esteja correta. então o ideal é que puxássemos as compras por essa data"** — e, junto,
+**"precisamos de uma ferramenta de ajuste da data de compra nas OC e também das ctes. caso
+tenha que mudar, conseguimos fazer manualmente no app"**, citando especificamente o caso do OC
+52/NAV251610 (onde ele tinha decidido corrigir a data de entrada direto na Tiny, mas agora pode
+preferir só ajustar no nosso app).
+
+- **`buscarOrdensCompraAtendidasDoMes` (`api/financeiro.js`) muda a classificação padrão**: em
+  vez de `data` (emissão), cada OC passa a ser classificada pelo mês de `dataEfetiva = ajuste
+  manual || data_prevista || data` — ajuste manual (ver abaixo) tem prioridade máxima, depois
+  `data_prevista`, com fallback pra `data` só quando a OC não tem previsão preenchida. O campo
+  `divergente_data` (gravado em `estoque_movimentos_mensal`, ainda só informativo — não aparece
+  na tela) mudou de significado: antes comparava `data_prevista` contra o mês alvo; agora compara
+  `data` (emissão) contra o mês em que a OC de fato foi classificada — sinaliza "a emissão
+  discorda de onde a compra caiu", que é o sinal útil agora que a previsão manda.
+- **Tabela nova `estoque_datas_ajustadas`** (`empresa,tipo,origem_id` único, RLS ligado sem
+  policy — mesmo padrão de sempre): guarda o ajuste manual, pra OC (`origem_id` = `id` da
+  própria OC em `olist_ordens_compra`) ou CTe (`origem_id` = `nota_id` em
+  `estoque_fretes_ctes`) — nunca o `numero`, que pode repetir entre empresas/tipos diferentes.
+- **Pra OC, o ajuste manual muda de verdade o mês de classificação** (prioridade sobre
+  `data_prevista`/`data`) — cobre o caso em que nem a previsão está certa (o próprio caso
+  NAV251610/OC52: emissão 30/09 é que reflete a entrada real, não a previsão 01/10). **Pra CTe,
+  o ajuste é só registro — nunca sobrescreve `estoque_fretes_ctes.data_emissao`, nunca muda
+  nenhum número do CMV Paralelo.** Motivo: o frete de uma CTe já soma inteiro no custo da OC
+  vinculada (`buscarFretesCtesPorOrdens`), independente do mês da própria CTe — a data da CTe
+  hoje só afeta em qual mês o sync (`sincronizarCtesDoMes`) a descobre pela primeira vez, nunca
+  o cálculo final. A primeira versão desta ferramenta chegou a fazer um `PATCH` direto em
+  `data_emissao` pro ajuste de CTe — **corrigido antes de publicar**: isso sobrescrevia o valor
+  real sem guardar o original, então "remover o ajuste" não tinha como voltar ao que a Tiny
+  mandou. Guardar só no registro de ajuste (nunca mutar o dado sincronizado) resolve isso —
+  simétrico ao desenho da OC, onde o ajuste também nunca sobrescreve `data`/`data_prevista`.
+- **Endpoints novos em `api/financeiro.js`**: `GET ?acao=estoque-data-ajuste&tipo=&numero=`
+  (busca OC ou CTe pelo número, devolve o registro + ajuste já salvo, se houver — usa
+  `buscarOrdemPorNumero`, com `select` estendido pra trazer `data`/`data_prevista`/
+  `contato_nome`/`total_pedido_compra` pra exibição, e o novo `buscarCtePorNumero` pra CTe, por
+  `nota_numero`), `POST`/`DELETE ?acao=estoque-data-ajustar` (cria/edita ou remove o ajuste).
+- **Tela** (`index.html`, aba Conferência CMV): novo bloco "Ajuste manual de data" — tipo
+  (Ordem de compra/CTe) + número, botão Buscar mostra fornecedor/valor/datas reais e um campo
+  de data pra salvar o ajuste (ou removê-lo, se já existir um).
+- **Upsert por `(empresa,tipo,origem_id,produto_id)` em `estoque_movimentos_mensal` não inclui
+  `ano,mes`** — por isso, quando um ajuste (ou a troca do campo padrão) move uma OC de um mês pro
+  outro, resincronizar o mês NOVO já move a linha existente no lugar (muda `ano,mes` nela), sem
+  deixar duplicata no mês antigo — confirmado ao vivo: sincronizar outubro depois de forçar um
+  ajuste de teste na OC 44 moveu a linha de setembro pra outubro, sem sobrar nada em setembro.
+- **Testado ao vivo** (TF, via chamada direta ao handler + navegador): OC 44 classificada em
+  setembro depois da mudança de campo padrão (antes caía em agosto); ajuste manual de teste
+  movendo a mesma OC pra outubro e de volta pra setembro, confirmando que a linha se move sem
+  duplicar; ajuste de CTe testado (nota 560534, TF) confirmando que `data_emissao` nunca é
+  tocada, só o registro de ajuste; ferramenta testada na tela (Financeiro → Conferência CMV →
+  "Ajuste manual de data", tipo Ordem de compra, número 44) mostrando
+  "SL MATERIAIS PARA MOVEIS LTDA · R$ 2.907,00 · emissão 27/08/2026 · previsto 03/09/2026".
+- **Pendente, decisão do Rafael antes de aplicar em massa**: a troca do campo padrão (`data` →
+  `data_prevista`) só tem efeito nos meses/empresas já sincronizados quando esses meses forem
+  resincronizados de novo (igual aconteceu com o fix do IPI, 2026-12-03 mais cedo) — qualquer OC
+  com `data`/`data_prevista` em meses diferentes, já processada antes desta mudança, está
+  classificada no mês errado (o antigo, por emissão) até alguém rodar "Sincronizar compras +
+  vendas do mês" de novo pra ela. Resincronizar todo o histórico de uma vez é uma ação ampla —
+  fica pro Rafael decidir o escopo (só os meses já auditados/com import de saldo? todos?) antes
+  de rodar em massa.
+
 ### CMV em R$ comparável ao CMV do DRE — implementado (2026-11-26)
 
 A v1 do CMV Paralelo (acima) só reconciliava **quantidade** por produto. A segunda metade do
@@ -2954,6 +3061,7 @@ era exposição teórica.
 | `financeiro_titulos_revisados` | `empresa` + `titulo_id` | Checkpoint de "já avaliado" do sync de Impostos — todo título revisado, imposto ou não (nunca o catálogo de impostos, que só recebe uma parte) — ver "Checkpoint por frescor acima estava incompleto" |
 | `estoque_saldo_mensal` | `empresa` + `ano` + `mes` + `produto_id` | Saldo de FECHAMENTO de cada mês, importado manualmente do relatório "Saldos em Estoque" exportado da Tiny (sem endpoint de saldo histórico na API) — ver "CMV paralelo" |
 | `estoque_movimentos_mensal` | `empresa` + `tipo` + `origem_id` + `produto_id` | Compras (via OC) e vendas (via nota) do mês, por produto — alimenta o relatório de reconciliação do "CMV paralelo", nunca o DRE |
+| `estoque_datas_ajustadas` | `empresa` + `tipo` + `origem_id` | Ajuste manual de data de OC/CTe (ferramenta na aba Conferência CMV) — pra OC muda o mês de classificação da compra; pra CTe é só registro, não muda número nenhum — ver "Classificação de compras passa a usar data_prevista" |
 | `olist_contatos` | `id` + `empresa` | Espelho do cadastro de contatos (clientes/fornecedores) da Olist — ver "Fase 1: espelhamento Olist→Supabase" |
 | `olist_vendedores` | `id` + `empresa` | Espelho do cadastro de vendedores da Olist |
 | `olist_ordens_compra` | `id` + `empresa` | Espelho de TODAS as ordens de compra (qualquer situação), itens embutidos em `itens` (jsonb) |

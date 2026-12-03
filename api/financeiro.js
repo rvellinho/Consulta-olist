@@ -1745,22 +1745,70 @@ async function buscarFretesCtesPorOrdens(empresa, ordemIds) {
   return mapa;
 }
 
-// Ordens de compra Atendido (situacao=1) cuja `data` cai no mês pedido —
-// decisão do Rafael (2026-11-25). Lê do espelho local `olist_ordens_compra`
-// (api/estoque.js, Fase 1 de docs/plano-otimizacao-arquitetura.md) em vez de
-// paginar a Olist ao vivo a cada sync do financeiro — o espelho já cobre o
-// histórico inteiro (menos de 100 ordens por empresa, medido 2026-11-27).
-// Custo de cada item = preço do item + rateio de (FRETE da própria OC + frete
-// de CTe vinculada − DESCONTO da OC), proporcional ao valor do item — ver
-// comentário no topo desta seção.
+// Ajuste manual de data (OC ou CTe) — ferramenta pedida pelo Rafael
+// (2026-12-03): quando a emissão e a previsão de uma OC divergem (ou a data
+// de uma CTe está errada), corrige direto no app em vez de precisar editar a
+// Tiny. `origem_id` é o `id` da OC (olist_ordens_compra) ou o `nota_id` da
+// CTe (estoque_fretes_ctes) — nunca o `numero`, que pode repetir entre
+// empresas/tipos diferentes.
+async function buscarDatasAjustadas(empresa, tipo) {
+  const r = await httpsRequest("GET", supaHost(),
+    `/rest/v1/estoque_datas_ajustadas?empresa=eq.${empresa}&tipo=eq.${tipo}&select=origem_id,data_ajustada`,
+    null, supaHeaders);
+  if (r.status >= 300) throw new Error(`estoque_datas_ajustadas (tipo=${tipo}): HTTP ${r.status} - ${r.text.slice(0, 200)}`);
+  const linhas = parseJSON(r.text) || [];
+  const mapa = new Map();
+  for (const l of linhas) mapa.set(Number(l.origem_id), l.data_ajustada);
+  return mapa;
+}
+
+async function upsertDataAjustada(empresa, tipo, origemId, numero, dataAjustada, nota) {
+  const payload = JSON.stringify([{
+    empresa, tipo, origem_id: origemId, numero: numero || null,
+    data_ajustada: dataAjustada, nota: nota || null, atualizado_em: new Date().toISOString(),
+  }]);
+  const r = await httpsRequest("POST", supaHost(), "/rest/v1/estoque_datas_ajustadas?on_conflict=empresa,tipo,origem_id", payload,
+    { ...supaHeaders, "Content-Length": Buffer.byteLength(payload), Prefer: "resolution=merge-duplicates,return=minimal" });
+  if (r.status >= 300) throw new Error(`upsert estoque_datas_ajustadas: HTTP ${r.status} - ${r.text.slice(0, 500)}`);
+}
+
+async function removerDataAjustada(empresa, tipo, origemId) {
+  const r = await httpsRequest("DELETE", supaHost(),
+    `/rest/v1/estoque_datas_ajustadas?empresa=eq.${empresa}&tipo=eq.${tipo}&origem_id=eq.${origemId}`,
+    null, supaHeaders);
+  if (r.status >= 300) throw new Error(`delete estoque_datas_ajustadas: HTTP ${r.status} - ${r.text.slice(0, 500)}`);
+}
+
+// Ordens de compra Atendido (situacao=1) classificadas no mês pedido pela
+// `data_prevista` (não mais pela `data`/emissão) — decisão do Rafael
+// (2026-12-03): quando as duas divergem, a previsão costuma ser a correta
+// (ex: OC emitida no fim de um mês com entrega prevista — e de fato recebida
+// — só no mês seguinte). Um ajuste manual (`estoque_datas_ajustadas`, ver
+// acima) tem prioridade sobre as duas, pra cobrir o caso em que o Rafael sabe
+// que nem a previsão está certa (ex: a emissão é que reflete a data real de
+// entrada, caso OC 52/NAV251610, 2026-12-03). Fallback pra `data` quando a OC
+// não tem `data_prevista` preenchida. Lê do espelho local
+// `olist_ordens_compra` (api/estoque.js, Fase 1 de
+// docs/plano-otimizacao-arquitetura.md) em vez de paginar a Olist ao vivo a
+// cada sync do financeiro — o espelho já cobre o histórico inteiro (menos de
+// 100 ordens por empresa, medido 2026-11-27). Custo de cada item = preço do
+// item + rateio de (FRETE da própria OC + frete de CTe vinculada − DESCONTO
+// da OC), proporcional ao valor do item — ver comentário no topo desta seção.
 async function buscarOrdensCompraAtendidasDoMes(empresa, accessToken, ano, mes) {
   const alvo = formatarYYYYMM(ano, mes);
-  const r = await httpsRequest("GET", supaHost(),
-    `/rest/v1/olist_ordens_compra?empresa=eq.${empresa}&situacao=eq.1&select=id,data,data_prevista,desconto,frete,total_produtos,itens`,
-    null, supaHeaders);
+  const [r, ajustesMap] = await Promise.all([
+    httpsRequest("GET", supaHost(),
+      `/rest/v1/olist_ordens_compra?empresa=eq.${empresa}&situacao=eq.1&select=id,data,data_prevista,desconto,frete,total_produtos,itens`,
+      null, supaHeaders),
+    buscarDatasAjustadas(empresa, "ordem_compra"),
+  ]);
   if (r.status >= 300) throw new Error(`olist_ordens_compra (atendidas): HTTP ${r.status} - ${r.text.slice(0, 300)}`);
   const todasAtendidas = parseJSON(r.text) || [];
-  const ordensDoMes = todasAtendidas.filter(o => String(o.data || "").slice(0, 7) === alvo);
+  const comDataEfetiva = todasAtendidas.map(o => {
+    const ajuste = ajustesMap.get(Number(o.id));
+    return { ...o, dataEfetiva: ajuste || o.data_prevista || o.data, ajustada: !!ajuste };
+  });
+  const ordensDoMes = comDataEfetiva.filter(o => String(o.dataEfetiva || "").slice(0, 7) === alvo);
 
   const fretesCteMap = await buscarFretesCtesPorOrdens(empresa, ordensDoMes.map(o => o.id));
   const linhas = [];
@@ -1772,7 +1820,12 @@ async function buscarOrdensCompraAtendidasDoMes(empresa, accessToken, ano, mes) 
     // ver sincronizarOrdensCompra em api/estoque.js) — na Olist em si é texto em
     // formato BR ("16,7"), sempre valor fixo em R$, nunca percentual.
     const desconto = Number(ordem.desconto) || 0;
-    const divergenteData = !!ordem.data_prevista && String(ordem.data_prevista).slice(0, 7) !== alvo;
+    // Sinaliza quando a emissão (`data`) diverge do mês em que a OC de fato
+    // foi classificada (`dataEfetiva` — previsão ou ajuste manual, ver acima)
+    // — antes comparava só `data_prevista` contra o alvo; agora que a
+    // classificação já usa `data_prevista`/ajuste, o sinal útil é "a emissão
+    // discorda de onde a OC caiu".
+    const divergenteData = String(ordem.data || "").slice(0, 7) !== alvo;
     // Uma mesma OC pode listar o mesmo produto em mais de uma linha (lotes/preços
     // diferentes) — agrega por produto ANTES de empilhar em `linhas`, porque o
     // upsert é por (empresa,tipo,origem_id,produto_id) e duas linhas com a mesma
@@ -1834,9 +1887,22 @@ function ehCandidataCte(nf) {
 // projeto, ver CLAUDE.md "Erros conhecidos" nº 7).
 async function buscarOrdemPorNumero(empresa, numero) {
   const r = await httpsRequest("GET", supaHost(),
-    `/rest/v1/olist_ordens_compra?empresa=eq.${empresa}&numero=eq.${encodeURIComponent(String(numero))}&select=id,numero&limit=1`,
+    `/rest/v1/olist_ordens_compra?empresa=eq.${empresa}&numero=eq.${encodeURIComponent(String(numero))}&select=id,numero,data,data_prevista,situacao,contato_nome,total_pedido_compra&limit=1`,
     null, supaHeaders);
   if (r.status >= 300) throw new Error(`olist_ordens_compra (numero=${numero}): HTTP ${r.status} - ${r.text.slice(0, 200)}`);
+  const linhas = parseJSON(r.text) || [];
+  return linhas[0] || null;
+}
+
+// Lookup pra ferramenta de ajuste manual de data (ver estoque_datas_ajustadas,
+// acima) — CTe por número da própria nota (nota_numero), não por `numero` de
+// OC. Espera uma só por empresa/número (raro ter duas CTes com o mesmo
+// número vindas de fornecedores diferentes, mas pega a mais recente se houver).
+async function buscarCtePorNumero(empresa, numeroNota) {
+  const r = await httpsRequest("GET", supaHost(),
+    `/rest/v1/estoque_fretes_ctes?empresa=eq.${empresa}&nota_numero=eq.${encodeURIComponent(String(numeroNota))}&select=nota_id,nota_numero,fornecedor_nome,valor_frete,data_emissao,ordem_id,ordem_numero,vinculo_manual&order=data_emissao.desc&limit=1`,
+    null, supaHeaders);
+  if (r.status >= 300) throw new Error(`estoque_fretes_ctes (nota_numero=${numeroNota}): HTTP ${r.status} - ${r.text.slice(0, 200)}`);
   const linhas = parseJSON(r.text) || [];
   return linhas[0] || null;
 }
@@ -2850,6 +2916,24 @@ module.exports = async (req, res) => {
         return res.status(200).json(Array.isArray(linhas) ? linhas : []);
       }
 
+      if (acao === "estoque-data-ajuste") {
+        // Ferramenta de ajuste manual de data (OC ou CTe) — busca por número
+        // e devolve o registro + o ajuste já salvo, se houver.
+        const empresaAj = String(req.query.empresa || "rampa").toLowerCase();
+        const tipoAj = String(req.query.tipo || "").toLowerCase();
+        const numeroAj = String(req.query.numero || "").trim();
+        if (!["ordem_compra", "cte"].includes(tipoAj) || !numeroAj) {
+          return res.status(400).json({ erro: "tipo (ordem_compra|cte) e numero são obrigatórios" });
+        }
+        const registro = tipoAj === "ordem_compra"
+          ? await buscarOrdemPorNumero(empresaAj, numeroAj)
+          : await buscarCtePorNumero(empresaAj, numeroAj);
+        if (!registro) return res.status(404).json({ erro: `Nenhum(a) ${tipoAj === "ordem_compra" ? "pedido de compra" : "CTe"} com número ${numeroAj}` });
+        const origemId = tipoAj === "ordem_compra" ? registro.id : registro.nota_id;
+        const ajustesMapAj = await buscarDatasAjustadas(empresaAj, tipoAj);
+        return res.status(200).json({ registro, data_ajustada: ajustesMapAj.get(Number(origemId)) || null });
+      }
+
       if (acao === "plano-contas") {
         const empresa = String(req.query.empresa || "rampa").toLowerCase();
         const [planoContas, rCategorias] = await Promise.all([
@@ -2924,6 +3008,42 @@ module.exports = async (req, res) => {
         payload, { ...supaHeaders, "Content-Length": Buffer.byteLength(payload), Prefer: "return=minimal" });
       if (r.status >= 300) return res.status(400).json({ erro: `HTTP ${r.status} - ${r.text}` });
       return res.status(200).json({ ok: true, ordem_id: ordem.id, ordem_numero: ordem.numero });
+    }
+
+    if (req.method === "POST" && req.query.acao === "estoque-data-ajustar") {
+      // Ferramenta de ajuste manual de data (ver estoque_datas_ajustadas,
+      // acima de buscarOrdensCompraAtendidasDoMes) — pedida pelo Rafael
+      // (2026-12-03). Pra OC, muda o mês em que a compra é classificada no
+      // CMV Paralelo (prioridade sobre data_prevista/data). Pra CTe, só
+      // registra o ajuste (nunca sobrescreve `data_emissao` em
+      // estoque_fretes_ctes) — hoje o custo da CTe já soma inteiro na OC
+      // vinculada, independente do mês dela, então o ajuste de data de CTe
+      // não muda nenhum número, só fica guardado pra referência/auditoria.
+      // Não mutar `data_emissao` direto evita perder o valor original (não
+      // teria como "remover o ajuste" e voltar ao que a Tiny mandou).
+      const { empresa, tipo, origem_id, data_ajustada, nota } = parseBody(req.body);
+      if (!empresa || !tipo || !origem_id || !data_ajustada) {
+        return res.status(400).json({ erro: "empresa, tipo, origem_id e data_ajustada são obrigatórios" });
+      }
+      if (!["ordem_compra", "cte"].includes(tipo)) return res.status(400).json({ erro: "tipo precisa ser ordem_compra ou cte" });
+      const empresaNorm = String(empresa).toLowerCase();
+      const tabelaNumero = tipo === "ordem_compra"
+        ? { tabela: "olist_ordens_compra", filtro: "id", campoNumero: "numero" }
+        : { tabela: "estoque_fretes_ctes", filtro: "nota_id", campoNumero: "nota_numero" };
+      const r = await httpsRequest("GET", supaHost(),
+        `/rest/v1/${tabelaNumero.tabela}?empresa=eq.${empresaNorm}&${tabelaNumero.filtro}=eq.${origem_id}&select=${tabelaNumero.campoNumero}&limit=1`,
+        null, supaHeaders);
+      const linhas = parseJSON(r.text) || [];
+      const numero = linhas[0]?.[tabelaNumero.campoNumero] || null;
+      await upsertDataAjustada(empresaNorm, tipo, Number(origem_id), numero, data_ajustada, nota);
+      return res.status(200).json({ ok: true });
+    }
+
+    if (req.method === "DELETE" && req.query.acao === "estoque-data-ajustar") {
+      const { empresa, tipo, origem_id } = parseBody(req.body);
+      if (!empresa || !tipo || !origem_id) return res.status(400).json({ erro: "empresa, tipo e origem_id são obrigatórios" });
+      await removerDataAjustada(String(empresa).toLowerCase(), tipo, Number(origem_id));
+      return res.status(200).json({ ok: true });
     }
 
     if (req.method === "POST" && req.query.acao === "estoque-cte-desvincular") {

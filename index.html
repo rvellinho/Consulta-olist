@@ -525,6 +525,30 @@
         <tbody id="tbody-cmvp-ctes"></tbody>
       </table>
     </div>
+    <div id="cmvp-ajuste-wrap" style="border:1px solid var(--br);border-radius:var(--r);padding:12px 16px;margin-bottom:14px;background:var(--s2);">
+      <p style="font-size:12px;color:var(--mt);margin:0 0 8px;">
+        Ajuste manual de data — quando a emissão e a previsão de uma OC divergem (ou a data de uma
+        CTe está errada), corrija aqui em vez de editar na Tiny. Pra OC, muda o mês em que a compra
+        entra no CMV Paralelo (prioridade sobre a previsão, que já tem prioridade sobre a emissão —
+        ver aviso abaixo da tabela). Pra CTe, só fica registrado (o custo da CTe já soma inteiro na
+        OC vinculada, não depende do mês dela — não muda nenhum número).
+      </p>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;">
+        <div class="fg-sm" style="width:140px;">
+          <label>Tipo</label>
+          <select id="cmvp-ajuste-tipo">
+            <option value="ordem_compra">Ordem de compra</option>
+            <option value="cte">CTe</option>
+          </select>
+        </div>
+        <div class="fg-sm" style="width:120px;">
+          <label>Número</label>
+          <input type="text" id="cmvp-ajuste-numero" onkeydown="if(event.key==='Enter')buscarAjusteData()" />
+        </div>
+        <button class="btn-sec" onclick="buscarAjusteData()">Buscar</button>
+      </div>
+      <div id="cmvp-ajuste-resultado" class="hidden" style="margin-top:10px;font-size:13px;"></div>
+    </div>
     <div id="cmvp-resumo-reais" class="hidden" style="border:1px solid var(--br);border-radius:var(--r);padding:12px 16px;margin-bottom:14px;background:var(--s2);">
       <p style="font-size:12px;color:var(--mt);margin:0 0 8px;">
         CMV em R$ pela fórmula Estoque Inicial + Compras − Estoque Final, comparado ao CMV real do DRE
@@ -2897,6 +2921,77 @@ async function desvincularCteCmvParalelo(notaId){
     carregarCtesCmvParalelo();
   }catch(e){
     alert("Erro ao desvincular: " + e.message);
+  }
+}
+
+async function buscarAjusteData(){
+  const empresa = el("cmvp-empresa").value;
+  const tipo = el("cmvp-ajuste-tipo").value;
+  const numero = (el("cmvp-ajuste-numero").value||"").trim();
+  const resEl = el("cmvp-ajuste-resultado");
+  if(!numero){ alert("Informe o número."); return; }
+  resEl.classList.remove("hidden");
+  resEl.innerHTML = "Buscando...";
+  try{
+    const r = await fetch(`/api/financeiro?acao=estoque-data-ajuste&empresa=${empresa}&tipo=${tipo}&numero=${encodeURIComponent(numero)}`);
+    const resp = await r.json();
+    if(!r.ok) throw new Error(resp.erro || `Erro ${r.status}`);
+    renderAjusteData(empresa, tipo, resp);
+  }catch(e){
+    resEl.innerHTML = `<span style="color:var(--red);">${e.message}</span>`;
+  }
+}
+
+function renderAjusteData(empresa, tipo, resp){
+  const resEl = el("cmvp-ajuste-resultado");
+  const reg = resp.registro;
+  const origemId = tipo==="ordem_compra" ? reg.id : reg.nota_id;
+  const fmt = d => d ? new Date(d+"T00:00:00").toLocaleDateString("pt-BR") : "—";
+  const detalhe = tipo==="ordem_compra"
+    ? `${reg.contato_nome||"—"} · ${formatarMoeda(reg.total_pedido_compra)} · emissão ${fmt(reg.data)} · previsto ${fmt(reg.data_prevista)}`
+    : `${reg.fornecedor_nome||"—"} · ${formatarMoeda(reg.valor_frete)} · emissão ${fmt(reg.data_emissao)}${reg.ordem_numero ? " · vinculada ao pedido "+reg.ordem_numero : ""}`;
+  resEl.innerHTML = `
+    <div style="margin-bottom:6px;">${detalhe}</div>
+    <div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;">
+      <div class="fg-sm" style="width:160px;">
+        <label>Data ajustada${tipo==="ordem_compra" ? " (classificação)" : " (só registro)"}</label>
+        <input type="date" id="cmvp-ajuste-data" value="${resp.data_ajustada||""}" />
+      </div>
+      <button class="btn-sec" onclick="salvarAjusteData('${empresa}','${tipo}',${origemId})">Salvar ajuste</button>
+      ${resp.data_ajustada ? `<button class="btn-sec" onclick="removerAjusteData('${empresa}','${tipo}',${origemId})">Remover ajuste</button>` : ""}
+    </div>
+    ${resp.data_ajustada ? `<div style="margin-top:4px;color:var(--mt);font-size:12px;">Ajuste atual: ${fmt(resp.data_ajustada)}</div>` : ""}
+    ${tipo==="ordem_compra" ? `<div style="margin-top:4px;color:var(--mt);font-size:12px;">Depois de salvar, sincronize de novo (compras + vendas) o mês antigo e o novo da OC pro CMV Paralelo refletir a mudança.</div>` : ""}
+  `;
+}
+
+async function salvarAjusteData(empresa, tipo, origemId){
+  const dataAjustada = el("cmvp-ajuste-data").value;
+  if(!dataAjustada){ alert("Escolha uma data."); return; }
+  try{
+    const r = await fetch("/api/financeiro?acao=estoque-data-ajustar", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({empresa, tipo, origem_id: origemId, data_ajustada: dataAjustada}),
+    });
+    const resp = await r.json();
+    if(!r.ok) throw new Error(resp.erro || `Erro ${r.status}`);
+    buscarAjusteData();
+  }catch(e){
+    alert("Erro ao salvar ajuste: " + e.message);
+  }
+}
+
+async function removerAjusteData(empresa, tipo, origemId){
+  try{
+    const r = await fetch("/api/financeiro?acao=estoque-data-ajustar", {
+      method:"DELETE", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({empresa, tipo, origem_id: origemId}),
+    });
+    const resp = await r.json();
+    if(!r.ok) throw new Error(resp.erro || `Erro ${r.status}`);
+    buscarAjusteData();
+  }catch(e){
+    alert("Erro ao remover ajuste: " + e.message);
   }
 }
 
