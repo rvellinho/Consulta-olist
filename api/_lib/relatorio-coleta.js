@@ -408,6 +408,7 @@ async function salvarNoCache(empresa, tipo, dataInicial, dataFinal, linhas) {
       vendedor: l.vendedor,
       responsavel: resolverResponsavel(mapeamento, l.vendedor, tipo),
       valor: l.valor,
+      valor_frete: l.valorFrete ?? null,
       cliente_cnpj: l.clienteCnpj || null,
       cliente_codigo: l.clienteCodigo || null,
       cliente_razao_social: l.clienteRazaoSocial || null,
@@ -562,6 +563,7 @@ async function upsertCacheLinha(empresa, tipo, linha) {
     vendedor: linha.vendedor,
     responsavel: resolverResponsavel(mapeamento, linha.vendedor, tipo),
     valor: linha.valor,
+    valor_frete: linha.valorFrete ?? null,
     cliente_cnpj: linha.clienteCnpj || null,
     cliente_codigo: linha.clienteCodigo || null,
     cliente_razao_social: linha.clienteRazaoSocial || null,
@@ -663,6 +665,9 @@ async function revalidarNotas(tokenV2, empresa, tipoCache, tipoNotaOlist, dataIn
       // vivo, 2026-12-02: NFs 013722 (R$1.748,30 real) e 013723 (R$580,01
       // real) entraram no cache via este catch-up com valor R$0,00.
       valor: parseFloat(detalhe.valor_nota || 0),
+      // Mesmo campo capturado na coleta normal (coletarProdutosSync, api/relatorios.js)
+      // — usado pela Análise Complementar (Margem de Produtos/Fretes).
+      valorFrete: tipoCache === "produto" ? parseFloat(detalhe.valor_frete || 0) : null,
       clienteCnpj: cnpj, clienteCodigo,
       clienteRazaoSocial: detalhe.cliente?.nome || null,
     });

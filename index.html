@@ -229,6 +229,7 @@
         <button class="drop-item" type="button" onclick="acaoDreMenu()">📊 DRE</button>
         <button class="drop-item" type="button" onclick="acaoImpostosMenu()">🧾 Impostos<span id="badge-impostos-menu" class="hidden"></span></button>
         <button class="drop-item" type="button" onclick="acaoCmvParaleloMenu()">📦 CMV Paralelo</button>
+        <button class="drop-item" type="button" onclick="acaoAnaliseVendedorMenu()">📊 Análise Complementar</button>
       </div>
     </div>
   </div>
@@ -581,6 +582,68 @@
             </tfoot>
           </table>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ABA ANÁLISE COMPLEMENTAR (Margem de Produtos por vendedor + Fretes — separada do DRE, só Rampa) -->
+  <div id="aba-analise-vendedor" class="hidden">
+    <p style="font-size:13px;color:var(--mt);margin-bottom:14px;">
+      Análise complementar ao DRE, mensal, só Rampa — separa a margem de produtos por vendedor
+      (descontando frete destacado, frete embutido estimado e CMV) e o resultado de fretes da
+      empresa como um todo. Não altera nenhum número do DRE.
+    </p>
+    <div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:12px;align-items:flex-end;">
+      <div class="fg-sm" style="width:90px;">
+        <label>Ano</label>
+        <input type="number" id="av-ano" onchange="carregarAnaliseVendedor()" />
+      </div>
+      <div class="fg-sm" style="width:150px;">
+        <label>Mês</label>
+        <select id="av-mes" onchange="carregarAnaliseVendedor()"></select>
+      </div>
+    </div>
+    <div id="estado-analise-vendedor" class="hidden">
+      <div class="state-center"><div class="spinner"></div><p>Carregando...</p></div>
+    </div>
+    <div id="analise-vendedor-conteudo" class="hidden">
+      <h3 style="font-size:14px;margin:0 0 8px;">Rateio de Impostos</h3>
+      <div class="table-wrap" style="margin-bottom:28px;">
+        <table style="width:100%;border-collapse:collapse;">
+          <thead><tr style="border-bottom:2px solid var(--br);">
+            <th style="padding:6px 10px;text-align:left;">Receita</th>
+            <th style="padding:6px 10px;text-align:right;">Total do mês</th>
+            <th style="padding:6px 10px;text-align:right;">Impostos sobre a venda (rateio)</th>
+            <th style="padding:6px 10px;text-align:right;">% de participação</th>
+          </tr></thead>
+          <tbody id="tbody-rateio-impostos"></tbody>
+        </table>
+      </div>
+
+      <h3 style="font-size:14px;margin:0 0 8px;">Margem de Produtos — por vendedor</h3>
+      <div class="table-wrap" style="margin-bottom:28px;">
+        <table style="width:100%;border-collapse:collapse;font-size:13px;">
+          <thead><tr style="border-bottom:2px solid var(--br);">
+            <th style="padding:6px 10px;text-align:left;">Vendedor</th>
+            <th style="padding:6px 10px;text-align:right;">1.01 Venda Interna</th>
+            <th style="padding:6px 10px;text-align:right;">(-) Frete destacado</th>
+            <th style="padding:6px 10px;text-align:right;">(=) Valor sem frete</th>
+            <th style="padding:6px 10px;text-align:right;">(-) Frete embutido (2,7%)</th>
+            <th style="padding:6px 10px;text-align:right;">(=) Valor de Produtos</th>
+            <th style="padding:6px 10px;text-align:right;">(-) CMV</th>
+            <th style="padding:6px 10px;text-align:right;">(=) Margem Bruta</th>
+            <th style="padding:6px 10px;text-align:right;">(-) Impostos</th>
+            <th style="padding:6px 10px;text-align:right;">(=) Lucro Bruto</th>
+          </tr></thead>
+          <tbody id="tbody-margem-vendedor"></tbody>
+        </table>
+      </div>
+
+      <h3 style="font-size:14px;margin:0 0 8px;">Fretes (empresa toda)</h3>
+      <div class="table-wrap">
+        <table style="width:100%;border-collapse:collapse;">
+          <tbody id="tbody-fretes"></tbody>
+        </table>
       </div>
     </div>
   </div>
@@ -1140,11 +1203,12 @@ function mudarAba(aba){
   el("aba-financeiro-dre").classList.toggle("hidden",aba!=="financeiro-dre");
   el("aba-cmv-paralelo").classList.toggle("hidden",aba!=="cmv-paralelo");
   el("aba-impostos").classList.toggle("hidden",aba!=="impostos");
+  el("aba-analise-vendedor").classList.toggle("hidden",aba!=="analise-vendedor");
   el("tab-clientes").classList.toggle("active",aba==="clientes");
   el("tab-configuracoes").classList.toggle("active",aba==="usuarios"||aba==="importar");
   el("tab-estoque").classList.toggle("active",aba==="estoque");
   el("tab-relatorios").classList.toggle("active",aba==="relatorios");
-  el("tab-financeiro").classList.toggle("active",aba==="financeiro-dre"||aba==="cmv-paralelo"||aba==="impostos");
+  el("tab-financeiro").classList.toggle("active",aba==="financeiro-dre"||aba==="cmv-paralelo"||aba==="impostos"||aba==="analise-vendedor");
   el("tela-app").classList.toggle("app-wide",aba==="relatorios");
   if(aba==="usuarios")carregarUsuarios();
   if(aba==="relatorios"){ inicializarFiltrosRelatorio(); buscarRelatorioDoCache(); }
@@ -1152,6 +1216,7 @@ function mudarAba(aba){
   if(aba==="financeiro-dre"){ inicializarFiltrosFinanceiro(); carregarDRE(); }
   if(aba==="cmv-paralelo"){ inicializarFiltrosCmvParalelo(); carregarCmvParalelo(); }
   if(aba==="impostos")carregarImpostos();
+  if(aba==="analise-vendedor"){ inicializarFiltrosAnaliseVendedor(); carregarAnaliseVendedor(); }
 }
 
 // MENUS SUSPENSOS ("RELATÓRIOS", "CONFIGURAÇÕES" e "FINANCEIRO")
@@ -1192,6 +1257,7 @@ function toggleDropFinanceiro(e){
 function acaoDreMenu(){ fecharTodosDropdowns(); mudarAba("financeiro-dre"); }
 function acaoCmvParaleloMenu(){ fecharTodosDropdowns(); mudarAba("cmv-paralelo"); }
 function acaoImpostosMenu(){ fecharTodosDropdowns(); mudarAba("impostos"); }
+function acaoAnaliseVendedorMenu(){ fecharTodosDropdowns(); mudarAba("analise-vendedor"); }
 document.addEventListener("click",e=>{
   const dentroRelatorios=el("tab-relatorios")?.contains(e.target);
   const dentroConfig=el("tab-configuracoes")?.contains(e.target);
@@ -2473,6 +2539,114 @@ async function carregarDRE(){
 }
 
 // --- CMV Paralelo (Estoque Inicial + Compras − Estoque Final) ---
+
+function inicializarFiltrosAnaliseVendedor(){
+  if(!el("av-mes").options.length){
+    el("av-mes").innerHTML = MESES_NOME.map((nome,i)=>`<option value="${i+1}">${nome}</option>`).join("");
+  }
+  if(!el("av-ano").value){
+    const hoje = new Date();
+    const mesAnterior = new Date(hoje.getFullYear(), hoje.getMonth() - 1, 1);
+    el("av-ano").value = mesAnterior.getFullYear();
+    el("av-mes").value = mesAnterior.getMonth() + 1;
+  }
+}
+
+async function carregarAnaliseVendedor(){
+  const ano = parseInt(el("av-ano").value, 10);
+  const mes = parseInt(el("av-mes").value, 10);
+  if(!ano || !mes) return;
+  el("estado-analise-vendedor").classList.remove("hidden");
+  el("analise-vendedor-conteudo").classList.add("hidden");
+  try{
+    const r = await fetch(`/api/financeiro?acao=analise-vendedor&ano=${ano}&mes=${mes}`);
+    if(!r.ok) throw new Error((await r.json()).erro || `Erro ${r.status}`);
+    const dados = await r.json();
+    renderAnaliseVendedor(dados);
+    el("analise-vendedor-conteudo").classList.remove("hidden");
+  }catch(e){
+    alert("Erro ao carregar: " + e.message);
+  }finally{
+    el("estado-analise-vendedor").classList.add("hidden");
+  }
+}
+
+function renderAnaliseVendedor(d){
+  const pct = v => (v*100).toLocaleString("pt-BR",{minimumFractionDigits:1,maximumFractionDigits:1}) + "%";
+  const ri = d.rateioImpostos;
+  el("tbody-rateio-impostos").innerHTML = `
+    <tr>
+      <td style="padding:6px 10px;">1.01 Venda Interna</td>
+      <td style="padding:6px 10px;text-align:right;">${formatarMoeda(ri.total1_01)}</td>
+      <td style="padding:6px 10px;text-align:right;">${formatarMoeda(ri.imposto1_01)}</td>
+      <td style="padding:6px 10px;text-align:right;">${pct(ri.participacao1_01)}</td>
+    </tr>
+    <tr>
+      <td style="padding:6px 10px;">1.02 Outros Serviços</td>
+      <td style="padding:6px 10px;text-align:right;">${formatarMoeda(ri.total1_02)}</td>
+      <td style="padding:6px 10px;text-align:right;">${formatarMoeda(ri.imposto1_02)}</td>
+      <td style="padding:6px 10px;text-align:right;">${pct(ri.participacao1_02)}</td>
+    </tr>
+    <tr style="border-top:2px solid var(--br);font-weight:600;">
+      <td style="padding:6px 10px;">Total</td>
+      <td style="padding:6px 10px;text-align:right;">${formatarMoeda(ri.total1_01+ri.total1_02)}</td>
+      <td style="padding:6px 10px;text-align:right;">${formatarMoeda(ri.totalImpostos501)}</td>
+      <td style="padding:6px 10px;text-align:right;">100,0%</td>
+    </tr>`;
+
+  const linhaVendedor = (v, destaque) => `
+    <tr${destaque?' style="border-top:2px solid var(--br);font-weight:600;"':''}>
+      <td style="padding:5px 10px;">${v.vendedor}</td>
+      <td style="padding:5px 10px;text-align:right;">${formatarMoeda(v.receita1_01)}</td>
+      <td style="padding:5px 10px;text-align:right;">${formatarMoeda(v.freteDestacado)}</td>
+      <td style="padding:5px 10px;text-align:right;">${formatarMoeda(v.valorSemFrete)}</td>
+      <td style="padding:5px 10px;text-align:right;">${formatarMoeda(v.freteEmbutidoEstimado)}</td>
+      <td style="padding:5px 10px;text-align:right;">${formatarMoeda(v.valorProdutos)}</td>
+      <td style="padding:5px 10px;text-align:right;">${formatarMoeda(v.cmv)}</td>
+      <td style="padding:5px 10px;text-align:right;">${formatarMoeda(v.margemBrutaProdutos)} <span style="color:var(--mt);font-size:11px;">(${pct(v.pctMargemBrutaProdutos)})</span></td>
+      <td style="padding:5px 10px;text-align:right;">${formatarMoeda(v.impostoProdutos)} <span style="color:var(--mt);font-size:11px;">(${pct(v.pctImpostoProdutos)})</span></td>
+      <td style="padding:5px 10px;text-align:right;">${formatarMoeda(v.lucroBrutoProdutos)} <span style="color:var(--mt);font-size:11px;">(${pct(v.pctLucroBrutoProdutos)})</span></td>
+    </tr>`;
+  el("tbody-margem-vendedor").innerHTML =
+    d.margemProdutos.porVendedor.map(v => linhaVendedor(v, false)).join("") +
+    linhaVendedor(d.margemProdutos.total, true);
+
+  const f = d.fretes;
+  const despesaPessoalValor = f.despesaPessoalManual ?? "";
+  el("tbody-fretes").innerHTML = `
+    <tr><td style="padding:5px 10px;">Frete destacado</td><td style="padding:5px 10px;text-align:right;">${formatarMoeda(f.freteDestacadoTotal)}</td></tr>
+    <tr><td style="padding:5px 10px;">Frete embutido estimado</td><td style="padding:5px 10px;text-align:right;">${formatarMoeda(f.freteEmbutidoEstimadoTotal)}</td></tr>
+    <tr style="border-top:1px solid var(--br);font-weight:600;"><td style="padding:5px 10px;">Receita de Fretes</td><td style="padding:5px 10px;text-align:right;">${formatarMoeda(f.receitaFretesTotal)}</td></tr>
+    <tr><td style="padding:5px 10px;">(-) Impostos sobre fretes</td><td style="padding:5px 10px;text-align:right;">${formatarMoeda(f.impostoFretes)}</td></tr>
+    <tr style="border-top:1px solid var(--br);font-weight:600;"><td style="padding:5px 10px;">Lucro Bruto de Fretes</td><td style="padding:5px 10px;text-align:right;">${formatarMoeda(f.lucroBrutoFretes)}</td></tr>
+    <tr><td style="padding:5px 10px;">(-) 2.04 Despesas de Fretes</td><td style="padding:5px 10px;text-align:right;">${formatarMoeda(f.despesa2_04)}</td></tr>
+    <tr><td style="padding:5px 10px;">(-) 2.08 Despesas com Veículos</td><td style="padding:5px 10px;text-align:right;">${formatarMoeda(f.despesa2_08)}</td></tr>
+    <tr>
+      <td style="padding:5px 10px;">(-) 2.06 Despesas com Pessoal (parte alocada a fretes)</td>
+      <td style="padding:5px 10px;text-align:right;">
+        <input type="number" step="0.01" id="av-despesa-pessoal" value="${despesaPessoalValor}" style="width:140px;text-align:right;" placeholder="digite o valor" />
+        <button class="btn-sec" style="padding:3px 10px;font-size:12px;" onclick="salvarDespesaPessoalFretes()">Salvar</button>
+      </td>
+    </tr>
+    <tr style="border-top:2px solid var(--br);font-weight:600;"><td style="padding:5px 10px;">Resultado de Fretes</td><td style="padding:5px 10px;text-align:right;">${formatarMoeda(f.resultadoFretes)}</td></tr>`;
+}
+
+async function salvarDespesaPessoalFretes(){
+  const ano = parseInt(el("av-ano").value, 10);
+  const mes = parseInt(el("av-mes").value, 10);
+  const valor = parseFloat(el("av-despesa-pessoal").value);
+  if(isNaN(valor)){ alert("Digite um valor válido."); return; }
+  try{
+    const r = await fetch("/api/financeiro?acao=analise-despesa-fretes", {
+      method: "POST", headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({ ano, mes, despesa_pessoal: valor }),
+    });
+    if(!r.ok) throw new Error((await r.json()).erro || `Erro ${r.status}`);
+    carregarAnaliseVendedor();
+  }catch(e){
+    alert("Erro ao salvar: " + e.message);
+  }
+}
 
 function inicializarFiltrosCmvParalelo(){
   if(!el("cmvp-mes").options.length){

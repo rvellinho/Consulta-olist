@@ -2683,6 +2683,75 @@ deixar vestígio em lugar nenhum consultável depois.
 
 ---
 
+## Análise Complementar: Margem de Produtos por vendedor + Fretes (2026-12-02)
+
+Nova aba (menu Financeiro → "📊 Análise Complementar", admin-only), **separada do DRE** — não
+altera nenhum número do DRE nem lê/escreve nas mesmas linhas de resultado. Pedido do Rafael, a
+partir de um documento próprio (`analise DRE.docx`): mensal, só Rampa por enquanto, aberta por
+vendedor na parte de produtos (fretes fica só no nível da empresa toda — confirmado
+explicitamente, não é por vendedor).
+
+### Rateio de Impostos (tabela 1)
+Rateia a linha "5.01 Impostos sobre a venda" (DRE, Ajustado) entre "1.01 Venda Interna" e "1.02
+Outros Serviços" (os dois literais grupos do plano de contas — "1.02" normalmente aparece
+zerado, a menos que exista lançamento manual nele), proporcional à participação de cada um na
+soma dos dois. **Importante**: o total de "1.01" usado aqui é a soma BRUTA por vendedor (ver
+abaixo), não o "Ajustado" da DRE — ver motivo na seção "Margem de Produtos".
+
+### Margem de Produtos — por vendedor
+Pra cada vendedor (resolvido via `relatorio_cache.vendedor`, cruzado com `financeiro_mensal` por
+`titulo_id = relatorio_cache.id_olist`, igual já feito no CMV Paralelo):
+`1.01 Venda Interna (vendedor) → (-) Frete destacado → (=) Valor sem frete destacado → (-) Frete
+embutido estimado (2,7% sobre Valor sem frete) → (=) Valor de Produtos → (-) CMV (cmv +
+cmv_devolucao) → (=) Margem Bruta de Produtos → (-) Impostos (rateio) → (=) Lucro Bruto de
+Produtos`. O imposto de produtos de cada vendedor é `imposto1_01_empresa × (Valor de Produtos do
+vendedor / 1.01 Venda Interna da EMPRESA toda)` — nunca a razão própria do vendedor — garantindo
+que a soma de todos os vendedores reconcilie exatamente com o total da empresa (ver bloco Fretes,
+que fica com o restante). As 3 últimas colunas mostram também o % sobre o 1.01 daquele vendedor.
+
+**Por que "1.01 Venda Interna" aqui é a soma bruta por vendedor, não o "Ajustado" da DRE**: uma
+venda intercompany Rampa→TF soma o valor cheio no operacional e o nega no intercompany (ver
+"Intercompany Rampa↔TF"/`montarDRE`), então o "Ajustado" de 1.01 pode ficar bem menor que a venda
+real feita por cada vendedor naquele mês (até ~zero, num mês bem intercompany) — essa análise é
+sobre venda real por vendedor, nunca sobre a reclassificação contábil pra TF. Por isso o total
+"1.01" usado em toda essa análise (ratio table incluída) é recalculado aqui como a soma bruta das
+notas de produto/serviço/devolução por vendedor, não lido do `dre.blocos`.
+
+### Fretes (empresa toda, nunca por vendedor)
+`Frete destacado (soma de todos os vendedores) + Frete embutido estimado (mesma fórmula, 2,7%
+sobre o total sem frete) = Receita de Fretes`. O imposto de fretes é o **restante** do
+imposto-pra-1.01 depois do que já foi alocado pra produtos (`imposto1_01 −
+totalImpostoProdutos`) — garante que os dois somam exatamente `imposto1_01`, sem sobra nem
+falta. `(-) 2.04 Despesas de Fretes` e `(-) 2.08 Despesas com Veículos` vêm do "Ajustado" da DRE
+(aqui sim é o certo — intercompany manual de despesa deve refletir o líquido real da Rampa). `(-)
+2.06 Despesas com Pessoal (parte alocada a fretes)` é **digitável na própria tela** — um valor
+único por mês, pra empresa toda (nunca puxado do DRE nem por vendedor, pedido explícito do
+Rafael) — salvo em `margem_fretes_manual` (`empresa,ano,mes` único).
+
+### Dados novos
+- `relatorio_cache.valor_frete` (coluna nova, nullable): frete destacado da própria NF de
+  produto (`detalhe.valor_frete`, API V2 `nota.fiscal.obter.php`) — capturado **sem nenhuma
+  chamada nova à Olist**, já que `detalhe` já era buscado em `coletarProdutosSync`
+  (`api/relatorios.js`) só pra checar marcador/natureza e descartado depois; agora também é
+  persistido. Mesmo campo capturado no catch-up de `idsFaltantes`
+  (`revalidarNotas`, `api/_lib/relatorio-coleta.js`). Só populado pra `tipo='produto'`.
+- `margem_fretes_manual` (`empresa,ano,mes` único): o valor digitável de despesa de pessoal
+  alocada a fretes, acima.
+- Backend: `montarAnaliseVendedor(ano, mes)` em `api/financeiro.js` (reaproveita `montarDRE` pra
+  1.02/2.04/2.08/5.01 — nunca duplica essa lógica) + 2 `?acao=` novas no mesmo arquivo
+  (`analise-vendedor` GET, `analise-despesa-fretes` POST) — nenhum arquivo novo (limite de 12
+  funções serverless do Hobby já no teto).
+- **Backfill único** (2026-12-02, fora do repo): `valor_frete` das ~324 notas de produto da
+  Rampa já cacheadas em out+nov/2026, rodado uma vez contra produção pra validar a análise com
+  dado real — daqui pra frente a coleta normal já persiste isso sozinha, sem precisar de
+  backfill de novo.
+
+### Testado
+Validado via `vercel dev` local contra o Supabase/Tiny de produção (leitura), outubro e novembro
+de 2026 da Rampa — ver resultado concreto na conversa com o Rafael antes de publicar.
+
+---
+
 ## RLS (Row Level Security) nas 16 tabelas do projeto — ligado (2026-11-24)
 
 O Supabase deste projeto (`oxkogbiydwjufdimtfnw`) é **compartilhado com outro app** (tabelas/funções
@@ -2746,6 +2815,7 @@ era exposição teórica.
 | `olist_ordens_compra` | `id` + `empresa` | Espelho de TODAS as ordens de compra (qualquer situação), itens embutidos em `itens` (jsonb) |
 | `olist_sync_status` | `empresa` + `entidade` | Progresso/estado dos syncs de espelho (contatos, vendedores, ordens_compra) — mesmo padrão de `estoque_sync_status`/`financeiro_sync_status` |
 | `estoque_saldo_webhook` | `empresa` + `produto_id` | Saldo mais recente recebido pelo webhook de estoque da Olist (piloto, 2026-12-01) — upsert, não log histórico; ainda não lida por nenhuma tela, ver "Webhook de estoque" |
+| `margem_fretes_manual` | `empresa,ano,mes` único | Valor digitável (único por mês, empresa toda) da parte da Despesa com Pessoal (2.06) alocada ao bloco Fretes da Análise Complementar — ver "Análise Complementar" |
 
 - CNPJ é a chave primária preferida (mais estável que IDs internos da Olist)
 - CNPJ sempre armazenado limpo (sem `.`, `/`, `-`)

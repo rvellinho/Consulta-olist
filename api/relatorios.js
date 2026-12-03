@@ -79,6 +79,11 @@ async function coletarProdutosSync(tokenV2, dataInicial, dataFinal) {
       data: alt?.data_emissao ? formatarDataBR(alt.data_emissao) : n.data_emissao,
       vendedor: alt?.vendedor || n.nome_vendedor || "Sem vendedor",
       valor: parseFloat(n.valor || 0),
+      // Frete destacado na própria NF — usado pela Análise Complementar
+      // (Margem de Produtos/Fretes) pra separar frete de valor de produto.
+      // `detalhe` já é buscado acima só pra checar marcador/natureza; captar
+      // esse campo aqui não custa nenhuma chamada nova à Olist.
+      valorFrete: parseFloat(detalhe.valor_frete || 0),
       clienteCnpj: n.cliente?.cpf_cnpj || null,
       clienteRazaoSocial: n.cliente?.nome || null,
     });

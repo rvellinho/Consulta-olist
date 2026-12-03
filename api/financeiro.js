@@ -2377,6 +2377,181 @@ async function executarImpostosSync(req, res) {
 }
 
 // ============================================================================
+// Análise Complementar (Margem de Produtos por vendedor + Fretes) — separada
+// do DRE, só Rampa por enquanto (pedido do Rafael, 2026-12-02). Reaproveita
+// a mesma montagem do DRE (montarDRE) pra 1.01/1.02/2.04/2.08/5.01 — nunca
+// duplica essa lógica — e cruza financeiro_mensal (fonte real de 1.01/4.01)
+// com relatorio_cache (vendedor + frete destacado por nota) via titulo_id=id_olist.
+// ============================================================================
+
+const PERC_FRETE_EMBUTIDO_ESTIMADO = 0.027;
+
+function totaisPorGrupo(dre) {
+  const mapa = {};
+  for (const bloco of dre.blocos) {
+    for (const g of bloco.grupos) mapa[g.codigo_grupo] = g.valor;
+  }
+  return mapa;
+}
+
+async function buscarCacheVendedorFrete(empresa, ano, mes) {
+  const inicio = formatarData(ano, mes, 1);
+  const fim = formatarData(ano, mes, ultimoDiaDoMes(ano, mes));
+  const r = await httpsRequest("GET", supaHost(),
+    `/rest/v1/relatorio_cache?empresa=eq.${empresa}&data=gte.${inicio}&data=lte.${fim}` +
+    `&tipo=in.(produto,servico,devolucao)&select=tipo,id_olist,vendedor,valor_frete`,
+    null, supaHeaders);
+  const linhas = parseJSON(r.text);
+  const mapa = {};
+  for (const l of (Array.isArray(linhas) ? linhas : [])) {
+    mapa[`${l.tipo}:${l.id_olist}`] = { vendedor: l.vendedor || "Sem vendedor", valorFrete: Number(l.valor_frete) || 0 };
+  }
+  return mapa;
+}
+
+async function buscarDespesaPessoalManual(empresa, ano, mes) {
+  const r = await httpsRequest("GET", supaHost(),
+    `/rest/v1/margem_fretes_manual?empresa=eq.${empresa}&ano=eq.${ano}&mes=eq.${mes}&select=despesa_pessoal`,
+    null, supaHeaders);
+  const linhas = parseJSON(r.text);
+  return linhas?.[0] ? Number(linhas[0].despesa_pessoal) || 0 : null;
+}
+
+async function montarAnaliseVendedor(ano, mes) {
+  const empresa = "rampa";
+  const [planoContas, linhasMensal, linhasManuais, categoriasPorEmpresa, linhasImpostos, alocacoesOrigem, alocacoesDestino, cacheMapa, despesaPessoalManual] =
+    await Promise.all([
+      buscarPlanoContas(),
+      buscarMensal([empresa], ano, mes),
+      buscarManuais([empresa], ano, mes),
+      buscarCategoriasPorEmpresa([empresa]),
+      buscarImpostosConfirmados([empresa], ano, mes),
+      buscarAlocacoesPorOrigem(empresa),
+      buscarAlocacoesParaDestino(empresa, ano, mes),
+      buscarCacheVendedorFrete(empresa, ano, mes),
+      buscarDespesaPessoalManual(empresa, ano, mes),
+    ]);
+
+  const dre = montarDRE(planoContas, [...linhasMensal, ...linhasImpostos], linhasManuais, categoriasPorEmpresa, alocacoesOrigem, alocacoesDestino);
+  const totais = totaisPorGrupo(dre);
+  // 1.01 NUNCA vem do "Ajustado" da DRE aqui — pra uma venda intercompany
+  // Rampa→TF, o DRE soma o valor cheio no operacional e o nega no
+  // intercompany (ver montarDRE), então o Ajustado de 1.01 pode ficar bem
+  // menor que a soma real vendida por vendedor (ou até ~0, se o mês for
+  // majoritariamente intercompany) — essa análise é sobre venda real por
+  // vendedor, não sobre a reclassificação contábil pra TF. Por isso o total
+  // usado aqui é a própria soma por vendedor (gross), calculada abaixo.
+  const total102 = totais["1.02"] || 0;
+  const total204 = totais["2.04"] || 0;
+  const total208 = totais["2.08"] || 0;
+  const total501 = totais["5.01"] || 0;
+
+  const TIPO_CACHE_POR_TITULO = { nf_produto: "produto", nf_servico: "servico", devolucao: "devolucao" };
+  const receita101PorVendedor = {};
+  const freteDestacadoPorVendedor = {};
+  const cmvPorVendedor = {};
+
+  for (const l of linhasMensal) {
+    const valor = Number(l.valor) || 0;
+    if (l.codigo_grupo === "1.01" && TIPO_CACHE_POR_TITULO[l.titulo_tipo]) {
+      const tipoCache = TIPO_CACHE_POR_TITULO[l.titulo_tipo];
+      const info = cacheMapa[`${tipoCache}:${l.titulo_id}`];
+      const vendedor = info?.vendedor || "Sem vendedor";
+      receita101PorVendedor[vendedor] = (receita101PorVendedor[vendedor] || 0) + valor;
+      if (tipoCache === "produto") {
+        freteDestacadoPorVendedor[vendedor] = (freteDestacadoPorVendedor[vendedor] || 0) + (info?.valorFrete || 0);
+      }
+    } else if (l.codigo_grupo === "4.01" && (l.titulo_tipo === "cmv" || l.titulo_tipo === "cmv_devolucao")) {
+      // "cmv" vem de nota tipo='produto' (venda); "cmv_devolucao" vem de nota
+      // tipo='devolucao' (devolução de venda) — mesma fonte usada pra
+      // sincronizarReceitaPorNotasFiscais (ver CLAUDE.md "CMV (grupo 4.01)
+      // passa a descontar devolução"). Usar sempre "produto" aqui jogava toda
+      // devolução em "Sem vendedor" (achado ao vivo testando out/2026).
+      const tipoCache = l.titulo_tipo === "cmv_devolucao" ? "devolucao" : "produto";
+      const info = cacheMapa[`${tipoCache}:${l.titulo_id}`];
+      const vendedor = info?.vendedor || "Sem vendedor";
+      cmvPorVendedor[vendedor] = (cmvPorVendedor[vendedor] || 0) + valor;
+    }
+  }
+
+  const total101 = Object.values(receita101PorVendedor).reduce((s, v) => s + v, 0);
+  const baseParticipacao = total101 + total102;
+  const participacao101 = baseParticipacao ? total101 / baseParticipacao : 0;
+  const participacao102 = baseParticipacao ? total102 / baseParticipacao : 0;
+  const imposto101 = total501 * participacao101;
+  const imposto102 = total501 * participacao102;
+
+  const vendedores = new Set([...Object.keys(receita101PorVendedor), ...Object.keys(cmvPorVendedor)]);
+  const porVendedor = [...vendedores].map(vendedor => {
+    const receita1_01 = receita101PorVendedor[vendedor] || 0;
+    const freteDestacado = freteDestacadoPorVendedor[vendedor] || 0;
+    const valorSemFrete = receita1_01 - freteDestacado;
+    const freteEmbutidoEstimado = valorSemFrete * PERC_FRETE_EMBUTIDO_ESTIMADO;
+    const valorProdutos = valorSemFrete - freteEmbutidoEstimado;
+    const cmv = cmvPorVendedor[vendedor] || 0;
+    const margemBrutaProdutos = valorProdutos - cmv;
+    // Rateio do imposto de 1.01: a fração de "Valor de Produtos" sobre o
+    // total da empresa (nunca sobre o 1.01 do próprio vendedor) decide quanto
+    // do imposto-empresa-pra-1.01 é "parte de produto" — ver CLAUDE.md/
+    // explicação do Rafael. O restante (ver bloco Fretes) fica com frete.
+    const impostoProdutos = total101 ? imposto101 * (valorProdutos / total101) : 0;
+    const lucroBrutoProdutos = margemBrutaProdutos - impostoProdutos;
+    const pct = v => (receita1_01 ? v / receita1_01 : 0);
+    return {
+      vendedor, receita1_01, freteDestacado, valorSemFrete, freteEmbutidoEstimado, valorProdutos,
+      cmv, margemBrutaProdutos, impostoProdutos, lucroBrutoProdutos,
+      pctMargemBrutaProdutos: pct(margemBrutaProdutos),
+      pctImpostoProdutos: pct(impostoProdutos),
+      pctLucroBrutoProdutos: pct(lucroBrutoProdutos),
+    };
+  }).sort((a, b) => b.receita1_01 - a.receita1_01);
+
+  const somaCampo = campo => porVendedor.reduce((s, v) => s + v[campo], 0);
+  const totalLinha = {
+    vendedor: "Total",
+    receita1_01: somaCampo("receita1_01"),
+    freteDestacado: somaCampo("freteDestacado"),
+    valorSemFrete: somaCampo("valorSemFrete"),
+    freteEmbutidoEstimado: somaCampo("freteEmbutidoEstimado"),
+    valorProdutos: somaCampo("valorProdutos"),
+    cmv: somaCampo("cmv"),
+    margemBrutaProdutos: somaCampo("margemBrutaProdutos"),
+    impostoProdutos: somaCampo("impostoProdutos"),
+    lucroBrutoProdutos: somaCampo("lucroBrutoProdutos"),
+  };
+  totalLinha.pctMargemBrutaProdutos = totalLinha.receita1_01 ? totalLinha.margemBrutaProdutos / totalLinha.receita1_01 : 0;
+  totalLinha.pctImpostoProdutos = totalLinha.receita1_01 ? totalLinha.impostoProdutos / totalLinha.receita1_01 : 0;
+  totalLinha.pctLucroBrutoProdutos = totalLinha.receita1_01 ? totalLinha.lucroBrutoProdutos / totalLinha.receita1_01 : 0;
+
+  // Fretes — nível empresa (nunca por vendedor, pedido do Rafael). O imposto
+  // de frete é o RESTANTE do imposto-pra-1.01 depois do que já foi pra
+  // produtos (totalLinha.impostoProdutos) — garante que os dois somam
+  // exatamente imposto101, sem sobra nem falta.
+  const freteDestacadoTotal = totalLinha.freteDestacado;
+  const freteEmbutidoEstimadoTotal = totalLinha.freteEmbutidoEstimado;
+  const receitaFretesTotal = freteDestacadoTotal + freteEmbutidoEstimadoTotal;
+  const impostoFretes = imposto101 - totalLinha.impostoProdutos;
+  const lucroBrutoFretes = receitaFretesTotal - impostoFretes;
+  const resultadoFretes = lucroBrutoFretes - total204 - total208 - (despesaPessoalManual || 0);
+
+  return {
+    ano, mes, empresa,
+    rateioImpostos: {
+      total1_01: total101, total1_02: total102, totalImpostos501: total501,
+      participacao1_01: participacao101, participacao1_02: participacao102,
+      imposto1_01: imposto101, imposto1_02: imposto102,
+    },
+    margemProdutos: { porVendedor, total: totalLinha },
+    fretes: {
+      freteDestacadoTotal, freteEmbutidoEstimadoTotal, receitaFretesTotal,
+      impostoFretes, lucroBrutoFretes,
+      despesa2_04: total204, despesa2_08: total208,
+      despesaPessoalManual, resultadoFretes,
+    },
+  };
+}
+
+// ============================================================================
 // Handler principal
 // ============================================================================
 
@@ -2575,6 +2750,14 @@ module.exports = async (req, res) => {
         return res.status(200).json({ planoContas, categorias: parseJSON(rCategorias.text) });
       }
 
+      if (acao === "analise-vendedor") {
+        const ano = parseInt(req.query.ano, 10);
+        const mes = parseInt(req.query.mes, 10);
+        if (!ano || !mes) return res.status(400).json({ erro: "ano e mes são obrigatórios" });
+        const analise = await montarAnaliseVendedor(ano, mes);
+        return res.status(200).json(analise);
+      }
+
       // Sem acao: listar lançamentos manuais (filtros opcionais empresa/ano/mes)
       const { empresa, ano, mes } = req.query;
       let path = "/rest/v1/financeiro_lancamentos_manuais?select=*&order=ano.desc,mes.desc,codigo_grupo.asc";
@@ -2584,6 +2767,24 @@ module.exports = async (req, res) => {
       const r = await httpsRequest("GET", supaHost(), path, null, supaHeaders);
       const data = parseJSON(r.text);
       return res.status(200).json(Array.isArray(data) ? data : []);
+    }
+
+    if (req.method === "POST" && req.query.acao === "analise-despesa-fretes") {
+      // Valor único por mês, pra empresa toda (nunca por vendedor — pedido
+      // do Rafael, 2026-12-02) — parte da Despesa com Pessoal (2.06) que o
+      // próprio Rafael decide alocar pro bloco Fretes desta análise.
+      const { ano, mes, despesa_pessoal } = parseBody(req.body);
+      if (!ano || !mes || despesa_pessoal == null) {
+        return res.status(400).json({ erro: "ano, mes e despesa_pessoal são obrigatórios" });
+      }
+      const payload = JSON.stringify({
+        empresa: "rampa", ano: parseInt(ano, 10), mes: parseInt(mes, 10),
+        despesa_pessoal: Number(despesa_pessoal), atualizado_em: new Date().toISOString(),
+      });
+      const r = await httpsRequest("POST", supaHost(), "/rest/v1/margem_fretes_manual?on_conflict=empresa,ano,mes", payload,
+        { ...supaHeaders, "Content-Length": Buffer.byteLength(payload), Prefer: "resolution=merge-duplicates,return=minimal" });
+      if (r.status >= 300) return res.status(400).json({ erro: `HTTP ${r.status} - ${r.text}` });
+      return res.status(200).json({ ok: true });
     }
 
     if (req.method === "POST" && req.query.acao === "estoque-saldo-importar") {
