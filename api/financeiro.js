@@ -1217,6 +1217,25 @@ async function executarSyncDiario(req, res) {
       const filaReceita = [];
       const filaPagar = [];
       const filaCmv = [];
+      // Ids de nota (venda+devolução) válidos por período, só pra limpeza de
+      // órfão NO FIM do ciclo (ver bloco "concluído" abaixo) — nunca mais um
+      // DELETE eager aqui. Achado ao vivo, 2026-12-03: o DELETE antigo rodava
+      // na hora de montar a fila (1ª chamada do ciclo), mas o reprocessamento
+      // de verdade (filaCmv) só roda depois que `pagar` esvazia — com o
+      // volume normal de títulos a pagar (centenas), isso significa o CMV do
+      // DRE ficar zerado por horas (até dias, se o ciclo precisar de várias
+      // chamadas) toda vez que um ciclo novo começa — e como um ciclo
+      // concluído sempre dispara outro novo na chamada seguinte (reprocessa
+      // sempre os 2 últimos meses, de propósito), isso não é um incidente
+      // pontual de virada de mês: acontece de novo cada vez que um ciclo
+      // termina. Mesma categoria de bug já documentada várias vezes no
+      // CLAUDE.md ("upsert nunca apaga" / nunca deletar antes do fetch ter
+      // sucesso) — aqui invertido: nunca deletar ANTES de ter o substituto
+      // pronto. O upsert por `titulo_id` já corrige cada nota no lugar; só o
+      // órfão (nota cancelada/excluída que não está mais na lista fresca)
+      // precisa de um DELETE, e esse só é seguro depois que a lista fresca
+      // inteira já foi gravada.
+      const idsCmvValidosPorPeriodo = {};
       for (const p of periodos) {
         const iniEmissao = formatarData(p.ano, p.mes, 1);
         const fimEmissao = formatarData(p.ano, p.mes, ultimoDiaDoMes(p.ano, p.mes));
@@ -1249,15 +1268,8 @@ async function executarSyncDiario(req, res) {
             listarRelatorioCache(empresa, "produto", dataIniCmv, dataFimCmv),
             listarRelatorioCache(empresa, "devolucao", dataIniCmv, dataFimCmv),
           ]);
-          // Troca de fonte: limpa o que uma execução ANTERIOR (listagem direta
-          // da Olist, fonte antiga) tinha gravado pra este mês antes de
-          // regravar pela fonte nova — senão uma nota que só existia na
-          // listagem antiga (ex: devolução de compra, contada à toa como CMV)
-          // fica órfã pra sempre (mesmo "upsert nunca apaga" de sempre).
-          await httpsRequest("DELETE", supaHost(),
-            `/rest/v1/financeiro_mensal?empresa=eq.${empresa}&codigo_grupo=eq.${grupoCmv}` +
-            `&titulo_tipo=in.(cmv,cmv_devolucao)&ano=eq.${p.ano}&mes=eq.${p.mes}`,
-            null, { ...supaHeaders, Prefer: "return=minimal" });
+          idsCmvValidosPorPeriodo[`${p.ano}-${p.mes}`] =
+            [...vendasCmv.map(l => Number(l.id_olist)), ...devolucoesCmv.map(l => Number(l.id_olist))];
           vendasCmv.forEach(l => filaCmv.push({ id: Number(l.id_olist), ano: p.ano, mes: p.mes, dataEmissaoIso: l.data, tipoCmv: "venda" }));
           devolucoesCmv.forEach(l => filaCmv.push({ id: Number(l.id_olist), ano: p.ano, mes: p.mes, dataEmissaoIso: l.data, tipoCmv: "devolucao" }));
         }
@@ -1282,6 +1294,7 @@ async function executarSyncDiario(req, res) {
           // pagar num ciclo longo" no CLAUDE.md, 2026-11-26.
           periodosPagar: periodos,
           idsVistosPagar: filaPagarUnica.map(it => `${it.id}:${it.ano}:${it.mes}`),
+          idsCmvValidosPorPeriodo,
         },
         total: filaReceita.length + filaPagarUnica.length + filaCmv.length,
         processados: 0,
@@ -1581,6 +1594,23 @@ async function executarSyncDiario(req, res) {
       // só fica incompleto até o sync de Relatórios (relatorio_cache) trazer
       // os dias que faltam do mês em andamento.
       await sincronizarReceitaPorNotasFiscais(empresa, periodos, categorias);
+      // Limpeza de órfão do CMV (nota cancelada/excluída que não está mais na
+      // lista fresca) — só AGORA, com a fila de cmv já 100% reprocessada e
+      // regravada por upsert (nunca antes, ver comentário acima de onde
+      // `idsCmvValidosPorPeriodo` é montado). Sem isso o CMV antigo (pré-
+      // reprocessamento) ficava zerado por horas a cada ciclo novo; com isso,
+      // a única mudança visível durante o ciclo é nota-a-nota sendo
+      // corrigida no lugar (upsert por titulo_id), nunca um apagão total.
+      if (grupoCmv && status.pendentes.idsCmvValidosPorPeriodo) {
+        for (const [chave, idsValidos] of Object.entries(status.pendentes.idsCmvValidosPorPeriodo)) {
+          const [anoP, mesP] = chave.split("-").map(Number);
+          const filtroIds = idsValidos.length ? `&titulo_id=not.in.(${idsValidos.join(",")})` : "";
+          await httpsRequest("DELETE", supaHost(),
+            `/rest/v1/financeiro_mensal?empresa=eq.${empresa}&codigo_grupo=eq.${grupoCmv}` +
+            `&titulo_tipo=in.(cmv,cmv_devolucao)&ano=eq.${anoP}&mes=eq.${mesP}${filtroIds}`,
+            null, { ...supaHeaders, Prefer: "return=minimal" });
+        }
+      }
       status.em_andamento = false;
       status.concluido_em = new Date().toISOString();
       await salvarStatusSync(empresa, status, chaveStatus);

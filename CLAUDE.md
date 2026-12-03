@@ -2647,6 +2647,48 @@ espaçamento de pelo menos ~15-20min entre qualquer par de chamadas. Horários f
 empresa, intercaladas com os 2 impostos) 04:55-08:25. O último horário (financeiro TF, 5ª chamada)
 cai às 08:25 UTC = 05:25 BRT — dentro da janela, com folga antes das 06h.
 
+### CMV do DRE zerava por horas toda vez que um ciclo novo começava — não só na virada de mês (achado e corrigido, 2026-12-03)
+Rafael reportou CMV de novembro zerado no DRE da Rampa e da TF (bloco "4.01 Custo da Mercadoria/
+Serviço Vendido" em R$0,00, sem nenhuma seta ▸ pra expandir — a árvore só mostra seta quando tem
+pelo menos uma subcategoria com linha, e sem nenhuma linha de CMV não tinha o que mostrar).
+
+**Não era um incidente pontual de virada de mês** (1º de dezembro mudando a janela de "mês atual +
+anterior" de out+nov pra nov+dez) — é estrutural, e se repete toda vez que um ciclo termina.
+Causa: ao montar a fila de um ciclo novo (`if (!status.em_andamento...)`), o código fazia um
+`DELETE` de TODAS as linhas `cmv`/`cmv_devolucao` do período **na hora**, antes de processar
+qualquer nota — mas o reprocessamento de verdade (`filaCmv`) só roda **depois** que a fila de
+contas a pagar esvazia (centenas de títulos, ver ordem das 3 fases em `executarSyncDiario`), o que
+só acontece várias chamadas depois (os crons só rodam 5x/dia — ver seção acima). Resultado: o
+CMV fica zerado desde o instante em que o ciclo novo começa até a fila de pagar inteira terminar
+de drenar, o que pode levar horas ou até mais de um dia — e como um ciclo concluído sempre dispara
+outro novo na chamada seguinte (decisão deliberada: "reprocessa sempre os 2 últimos meses, não
+assume mês fechado como imutável"), isso acontece de novo toda vez que um ciclo termina, não só em
+virada de mês. É a mesma classe de bug já catalogada várias vezes neste arquivo ("upsert nunca
+apaga"/nunca deletar antes do fetch ter sucesso — ver "Erros conhecidos" nº 6/9/11/18/19) — só que
+aqui invertida: o problema não era deixar de apagar, era **apagar cedo demais**, antes de ter o
+substituto pronto pra por no lugar.
+
+**Corrigido** (`api/financeiro.js`): o `DELETE` eager saiu de dentro do loop de montagem da fila.
+Em vez disso, os ids de nota (venda + devolução) válidos de cada período são guardados em
+`status.pendentes.idsCmvValidosPorPeriodo` (persistido no mesmo jsonb `pendentes`, mesmo padrão de
+`periodosPagar`/`idsVistosPagar`) — e o upsert de cada nota processada (`on_conflict=empresa,
+titulo_tipo,titulo_id`) já corrige a linha EXISTENTE no lugar, sem precisar de delete nenhum pra
+isso. A limpeza de órfão (nota cancelada/excluída que não está mais na lista fresca) só roda **no
+fim do ciclo**, quando as 3 filas (receita/pagar/cmv) já estão vazias — nesse ponto, com a lista
+fresca 100% confirmada, é seguro apagar qualquer `titulo_id` que não esteja mais nela. Efeito: o
+CMV do DRE nunca mais fica zerado durante um ciclo — o que muda, nota a nota, é só o valor sendo
+corrigido no lugar, igual já acontecia com contas a pagar (que nunca teve esse problema, porque
+nunca fazia delete eager — só upsert em cada título conforme processado).
+
+**Lição**: um `DELETE` em lote pra "limpar antes de regravar" só é seguro quando a regravação
+acontece logo em seguida, na mesma chamada (como `sincronizarReceitaPorNotasFiscais`, que lê do
+Supabase e regrava em milissegundos, sem pacing contra a Olist) — quando a regravação depende de
+várias chamadas pausadas pra respeitar rate-limit (qualquer loop com `PACE_MS`), o delete e o
+replace nunca podem acontecer juntos: o delete tem que esperar a lista fresca estar 100%
+confirmada, e a correção de cada item individual tem que vir só por upsert (nunca por
+delete-then-insert), senão o buraco entre as duas pontas fica visível no app pelo tempo que o
+reprocessamento levar — minutos, horas ou dias, dependendo do volume.
+
 ### Relatório de Vendas: falha em 1 tipo descartava os outros 4 já coletados na mesma chamada (achado e corrigido, 2026-12-02)
 Rafael reportou TF com vendas de produto faltando em novembro e notas de serviço zeradas. Achado:
 `relatorio_cache` da TF tinha produto só até 25/11 (nada de 26/11 a 02/12) e **zero** linhas de
