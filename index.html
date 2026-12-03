@@ -501,10 +501,6 @@
       <button class="btn-sec" onclick="el('cmvp-arquivo-saldo').click()">📥 Importar saldo (.xls da Tiny)</button>
       <input type="file" id="cmvp-arquivo-saldo" accept=".xls,.xlsx" style="display:none;" onchange="importarSaldoCmvParalelo(this)" />
       <button class="btn-sec" onclick="sincronizarMovimentosCmvParalelo()">🔄 Sincronizar compras + vendas do mês</button>
-      <label style="display:flex;align-items:center;gap:6px;white-space:nowrap;font-size:13px;color:var(--tx);">
-        <input type="checkbox" id="cmvp-filtro-diferenca" onchange="renderCmvParalelo(cmvpDadosAtual)" style="width:auto;" />
-        Somente com diferença
-      </label>
     </div>
     <div id="cmvp-status" class="hidden" style="border-radius:8px;padding:10px 14px;margin-bottom:12px;font-size:13px;"></div>
     <div id="estado-cmv-paralelo" class="hidden"><div class="state-center"><div class="spinner"></div><p>Carregando...</p></div></div>
@@ -549,37 +545,51 @@
     <div id="tabela-cmv-paralelo-wrap" class="hidden">
       <div style="border:1px solid var(--br);border-radius:var(--r);overflow:hidden;box-shadow:var(--sh);">
         <div style="overflow:auto;max-height:65vh;">
-          <table style="width:100%;border-collapse:collapse;font-size:13px;">
+          <table style="width:100%;border-collapse:collapse;font-size:12px;">
             <thead style="position:sticky;top:0;z-index:10;">
               <tr style="border-bottom:1px solid var(--br);">
-                <th rowspan="2" style="text-align:left;padding:6px 10px;vertical-align:bottom;background:var(--s2);">SKU</th>
-                <th rowspan="2" style="text-align:left;padding:6px 10px;vertical-align:bottom;background:var(--s2);">Produto</th>
-                <th rowspan="2" style="text-align:right;padding:6px 10px;vertical-align:bottom;background:var(--s2);">Inicial</th>
-                <th colspan="2" style="text-align:center;padding:6px 10px;border-bottom:1px solid var(--br);background:var(--s2);">Compras</th>
-                <th colspan="2" style="text-align:center;padding:6px 10px;border-bottom:1px solid var(--br);background:var(--s2);">Vendas</th>
-                <th rowspan="2" style="text-align:right;padding:6px 10px;vertical-align:bottom;background:var(--s2);">Final calculado</th>
-                <th rowspan="2" style="text-align:right;padding:6px 10px;vertical-align:bottom;background:var(--s2);">Final real (Tiny)</th>
-                <th rowspan="2" style="text-align:right;padding:6px 10px;vertical-align:bottom;background:var(--s2);">Diferença</th>
-                <th rowspan="2" style="text-align:right;padding:6px 10px;vertical-align:bottom;background:var(--s2);">Custo da diferença</th>
-                <th rowspan="2" style="text-align:right;padding:6px 10px;vertical-align:bottom;background:var(--s2);">Custo unit.</th>
-                <th rowspan="2" style="text-align:right;padding:6px 10px;vertical-align:bottom;background:var(--s2);" title="(Vendas − devolução de venda) × custo unitário cadastrado — nunca usa saldo inicial/final, por isso sempre disponível mesmo sem nenhum saldo importado">CMV (vendas)</th>
-                <th rowspan="2" style="text-align:right;padding:6px 10px;vertical-align:bottom;background:var(--s2);">CMV calculado (produto)</th>
+                <th rowspan="2" style="text-align:left;padding:3px 7px;vertical-align:bottom;background:var(--s2);white-space:nowrap;">SKU</th>
+                <th rowspan="2" style="text-align:left;padding:3px 7px;vertical-align:bottom;background:var(--s2);min-width:300px;">Produto</th>
+                <th rowspan="2" style="text-align:right;padding:3px 7px;vertical-align:bottom;background:var(--s2);white-space:nowrap;">Inicial</th>
+                <th colspan="2" style="text-align:center;padding:3px 7px;border-bottom:1px solid var(--br);background:var(--s2);white-space:nowrap;">Compras</th>
+                <th colspan="2" style="text-align:center;padding:3px 7px;border-bottom:1px solid var(--br);background:var(--s2);white-space:nowrap;">Vendas</th>
+                <th rowspan="2" style="text-align:right;padding:3px 7px;vertical-align:bottom;background:var(--s2);white-space:nowrap;">Final calculado</th>
+                <th rowspan="2" style="text-align:right;padding:3px 7px;vertical-align:bottom;background:var(--s2);white-space:nowrap;">Final real (Tiny)</th>
+                <th rowspan="2" style="text-align:right;padding:3px 7px;vertical-align:bottom;background:var(--s2);white-space:nowrap;">Diferença</th>
+                <th rowspan="2" style="text-align:right;padding:3px 7px;vertical-align:bottom;background:var(--s2);white-space:nowrap;">
+                  Custo da diferença<br>
+                  <label style="display:inline-flex;align-items:center;gap:3px;font-weight:400;font-size:10.5px;color:var(--mt);white-space:nowrap;cursor:pointer;">
+                    <input type="checkbox" id="cmvp-filtro-diferenca" onchange="renderCmvParalelo(cmvpDadosAtual)" style="width:auto;margin:0;" />
+                    só diferença
+                  </label>
+                </th>
+                <th rowspan="2" style="text-align:right;padding:3px 7px;vertical-align:bottom;background:var(--s2);white-space:nowrap;">Custo unit.</th>
+                <th rowspan="2" style="text-align:right;padding:3px 7px;vertical-align:bottom;background:var(--s2);white-space:nowrap;" title="(Vendas − devolução de venda) × custo unitário cadastrado — nunca usa saldo inicial/final, por isso sempre disponível mesmo sem nenhum saldo importado">CMV (vendas)</th>
+                <th rowspan="2" style="text-align:right;padding:3px 7px;vertical-align:bottom;background:var(--s2);white-space:nowrap;">CMV calculado (produto)</th>
+                <th rowspan="2" style="text-align:right;padding:3px 7px;vertical-align:bottom;background:var(--s2);white-space:nowrap;" title="CMV calculado (produto) − CMV (vendas) — mesmo par de colunas acima, por produto">
+                  Diferença CMV<br>
+                  <label style="display:inline-flex;align-items:center;gap:3px;font-weight:400;font-size:10.5px;color:var(--mt);white-space:nowrap;cursor:pointer;">
+                    <input type="checkbox" id="cmvp-filtro-diferenca-cmv" onchange="renderCmvParalelo(cmvpDadosAtual)" style="width:auto;margin:0;" />
+                    só diferença
+                  </label>
+                </th>
               </tr>
               <tr style="border-bottom:1px solid var(--br);">
-                <th style="text-align:right;padding:4px 10px;font-weight:400;color:var(--mt);background:var(--s2);">C</th>
-                <th style="text-align:right;padding:4px 10px;font-weight:400;color:var(--mt);background:var(--s2);">D</th>
-                <th style="text-align:right;padding:4px 10px;font-weight:400;color:var(--mt);background:var(--s2);">V</th>
-                <th style="text-align:right;padding:4px 10px;font-weight:400;color:var(--mt);background:var(--s2);">D</th>
+                <th style="text-align:right;padding:2px 7px;font-weight:400;color:var(--mt);background:var(--s2);white-space:nowrap;">C</th>
+                <th style="text-align:right;padding:2px 7px;font-weight:400;color:var(--mt);background:var(--s2);white-space:nowrap;">D</th>
+                <th style="text-align:right;padding:2px 7px;font-weight:400;color:var(--mt);background:var(--s2);white-space:nowrap;">V</th>
+                <th style="text-align:right;padding:2px 7px;font-weight:400;color:var(--mt);background:var(--s2);white-space:nowrap;">D</th>
               </tr>
             </thead>
             <tbody id="tbody-cmv-paralelo"></tbody>
             <tfoot>
               <tr style="border-top:2px solid var(--br);font-weight:600;">
-                <td colspan="10" style="padding:6px 10px;text-align:right;">Total custo da diferença</td>
-                <td id="cmvp-total-custo-diferenca" style="padding:6px 10px;text-align:right;"></td>
+                <td colspan="10" style="padding:3px 7px;text-align:right;">Total custo da diferença</td>
+                <td id="cmvp-total-custo-diferenca" style="padding:3px 7px;text-align:right;white-space:nowrap;"></td>
                 <td></td>
-                <td id="cmvp-total-cmv-vendas-reais" style="padding:6px 10px;text-align:right;"></td>
-                <td id="cmvp-total-cmv-calculado-produtos" style="padding:6px 10px;text-align:right;" title="Soma do CMV calculado por produto — confere com o resumo acima quando todo produto tem saldo inicial E final importados"></td>
+                <td id="cmvp-total-cmv-vendas-reais" style="padding:3px 7px;text-align:right;white-space:nowrap;"></td>
+                <td id="cmvp-total-cmv-calculado-produtos" style="padding:3px 7px;text-align:right;white-space:nowrap;" title="Soma do CMV calculado por produto — confere com o resumo acima quando todo produto tem saldo inicial E final importados"></td>
+                <td id="cmvp-total-cmv-dif" style="padding:3px 7px;text-align:right;white-space:nowrap;"></td>
               </tr>
             </tfoot>
           </table>
@@ -2912,7 +2922,7 @@ async function carregarCmvParalelo(){
     renderCmvParalelo(dados);
   }catch(e){
     cmvpDadosAtual = null;
-    el("tbody-cmv-paralelo").innerHTML = `<tr><td colspan="13" style="text-align:center;color:var(--red);padding:16px;">Erro: ${e.message}</td></tr>`;
+    el("tbody-cmv-paralelo").innerHTML = `<tr><td colspan="15" style="text-align:center;color:var(--red);padding:16px;">Erro: ${e.message}</td></tr>`;
     el("tabela-cmv-paralelo-wrap").classList.remove("hidden");
   }finally{
     el("estado-cmv-paralelo").classList.add("hidden");
@@ -2944,31 +2954,43 @@ function renderCmvParalelo(dados){
   }
   const fmt = n => (n==null ? "—" : Number(n).toLocaleString("pt-BR",{maximumFractionDigits:2}));
   const fmtDevol = n => (!n ? "—" : "-"+fmt(n)); // devolução sempre com sinal contrário à sua coluna-mãe (pedido do Rafael)
+  // Diferença CMV: mesmo sinal já usado no resumo agregado (calculado − vendas/real).
+  const difCmv = p => p.cmvCalculadoReaisProduto == null ? null : p.cmvCalculadoReaisProduto - (p.cmvVendasReais || 0);
   const temDiferenca = p => p.diferenca != null && Math.abs(p.diferenca) >= 0.001;
+  const temDiferencaCmv = p => { const d = difCmv(p); return d != null && Math.abs(d) >= 0.01; };
   const soComDiferenca = el("cmvp-filtro-diferenca").checked;
-  const produtos = soComDiferenca ? dados.produtos.filter(temDiferenca) : dados.produtos;
+  const soComDiferencaCmv = el("cmvp-filtro-diferenca-cmv").checked;
+  let produtos = dados.produtos;
+  if(soComDiferenca) produtos = produtos.filter(temDiferenca);
+  if(soComDiferencaCmv) produtos = produtos.filter(temDiferencaCmv);
+  const nenhumFiltroAtivo = !soComDiferenca && !soComDiferencaCmv;
+  const pad = "padding:3px 7px;";
   el("tbody-cmv-paralelo").innerHTML = produtos.map(p => {
     const corDif = p.diferenca==null ? "" : (Math.abs(p.diferenca) < 0.001 ? "" : "color:var(--red);font-weight:600;");
+    const dCmv = difCmv(p);
+    const corDifCmv = dCmv==null ? "" : (Math.abs(dCmv) < 0.01 ? "" : "color:var(--red);font-weight:600;");
     return `<tr style="border-bottom:1px solid var(--br);">
-      <td style="padding:6px 10px;">${p.sku||"—"}</td>
-      <td style="padding:6px 10px;">${p.nome}</td>
-      <td style="padding:6px 10px;text-align:right;">${fmt(p.inicial)}</td>
-      <td style="padding:6px 10px;text-align:right;">${fmt(p.compras)}</td>
-      <td style="padding:6px 10px;text-align:right;color:var(--mt);">${fmtDevol(p.devolucaoCompra)}</td>
-      <td style="padding:6px 10px;text-align:right;">${fmt(p.vendas)}</td>
-      <td style="padding:6px 10px;text-align:right;color:var(--mt);">${fmtDevol(p.devolucaoVenda)}</td>
-      <td style="padding:6px 10px;text-align:right;">${fmt(p.finalCalculado)}</td>
-      <td style="padding:6px 10px;text-align:right;">${p.temFinalReal ? fmt(p.finalReal) : "—"}</td>
-      <td style="padding:6px 10px;text-align:right;${corDif}">${fmt(p.diferenca)}</td>
-      <td style="padding:6px 10px;text-align:right;${corDif}">${p.custoDiferenca==null ? "—" : formatarMoeda(p.custoDiferenca)}</td>
-      <td style="padding:6px 10px;text-align:right;color:var(--mt);">${formatarMoeda(p.custoUnitario)}</td>
-      <td style="padding:6px 10px;text-align:right;">${formatarMoeda(p.cmvVendasReais)}</td>
-      <td style="padding:6px 10px;text-align:right;">${p.cmvCalculadoReaisProduto==null ? "—" : formatarMoeda(p.cmvCalculadoReaisProduto)}</td>
+      <td style="${pad}white-space:nowrap;">${p.sku||"—"}</td>
+      <td style="${pad}">${p.nome}</td>
+      <td style="${pad}text-align:right;white-space:nowrap;">${fmt(p.inicial)}</td>
+      <td style="${pad}text-align:right;white-space:nowrap;">${fmt(p.compras)}</td>
+      <td style="${pad}text-align:right;color:var(--mt);white-space:nowrap;">${fmtDevol(p.devolucaoCompra)}</td>
+      <td style="${pad}text-align:right;white-space:nowrap;">${fmt(p.vendas)}</td>
+      <td style="${pad}text-align:right;color:var(--mt);white-space:nowrap;">${fmtDevol(p.devolucaoVenda)}</td>
+      <td style="${pad}text-align:right;white-space:nowrap;">${fmt(p.finalCalculado)}</td>
+      <td style="${pad}text-align:right;white-space:nowrap;">${p.temFinalReal ? fmt(p.finalReal) : "—"}</td>
+      <td style="${pad}text-align:right;white-space:nowrap;${corDif}">${fmt(p.diferenca)}</td>
+      <td style="${pad}text-align:right;white-space:nowrap;${corDif}">${p.custoDiferenca==null ? "—" : formatarMoeda(p.custoDiferenca)}</td>
+      <td style="${pad}text-align:right;color:var(--mt);white-space:nowrap;">${formatarMoeda(p.custoUnitario)}</td>
+      <td style="${pad}text-align:right;white-space:nowrap;">${formatarMoeda(p.cmvVendasReais)}</td>
+      <td style="${pad}text-align:right;white-space:nowrap;">${p.cmvCalculadoReaisProduto==null ? "—" : formatarMoeda(p.cmvCalculadoReaisProduto)}</td>
+      <td style="${pad}text-align:right;white-space:nowrap;${corDifCmv}">${dCmv==null ? "—" : formatarMoeda(dCmv)}</td>
     </tr>`;
-  }).join("") || `<tr><td colspan="14" style="text-align:center;color:var(--mt);padding:16px;">${soComDiferenca ? "Nenhum produto com diferença neste mês." : "Nenhum produto com saldo ou movimento neste mês."}</td></tr>`;
+  }).join("") || `<tr><td colspan="15" style="text-align:center;color:var(--mt);padding:16px;">${nenhumFiltroAtivo ? "Nenhum produto com saldo ou movimento neste mês." : "Nenhum produto com diferença neste mês."}</td></tr>`;
   el("cmvp-total-custo-diferenca").textContent = formatarMoeda(dados.totalCustoDiferenca || 0);
   el("cmvp-total-cmv-vendas-reais").textContent = formatarMoeda(produtos.reduce((s,p) => s + (p.cmvVendasReais || 0), 0));
   el("cmvp-total-cmv-calculado-produtos").textContent = formatarMoeda(dados.totalCmvCalculadoReaisProdutos || 0);
+  el("cmvp-total-cmv-dif").textContent = formatarMoeda(produtos.reduce((s,p) => { const d = difCmv(p); return s + (d || 0); }, 0));
   el("tabela-cmv-paralelo-wrap").classList.remove("hidden");
 }
 
