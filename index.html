@@ -228,7 +228,7 @@
       <div class="drop-menu hidden" id="drop-financeiro-menu">
         <button class="drop-item" type="button" onclick="acaoDreMenu()">📊 DRE</button>
         <button class="drop-item" type="button" onclick="acaoImpostosMenu()">🧾 Impostos<span id="badge-impostos-menu" class="hidden"></span></button>
-        <button class="drop-item" type="button" onclick="acaoCmvParaleloMenu()">📦 CMV Paralelo</button>
+        <button class="drop-item" type="button" onclick="acaoCmvParaleloMenu()">📦 Conferência CMV</button>
         <button class="drop-item" type="button" onclick="acaoAnaliseVendedorMenu()">📊 Análise Complementar</button>
       </div>
     </div>
@@ -562,6 +562,7 @@
                 <th rowspan="2" style="text-align:right;padding:6px 10px;vertical-align:bottom;background:var(--s2);">Diferença</th>
                 <th rowspan="2" style="text-align:right;padding:6px 10px;vertical-align:bottom;background:var(--s2);">Custo da diferença</th>
                 <th rowspan="2" style="text-align:right;padding:6px 10px;vertical-align:bottom;background:var(--s2);">Custo unit.</th>
+                <th rowspan="2" style="text-align:right;padding:6px 10px;vertical-align:bottom;background:var(--s2);" title="(Vendas − devolução de venda) × custo unitário cadastrado — nunca usa saldo inicial/final, por isso sempre disponível mesmo sem nenhum saldo importado">CMV (vendas)</th>
                 <th rowspan="2" style="text-align:right;padding:6px 10px;vertical-align:bottom;background:var(--s2);">CMV calculado (produto)</th>
               </tr>
               <tr style="border-bottom:1px solid var(--br);">
@@ -577,6 +578,7 @@
                 <td colspan="10" style="padding:6px 10px;text-align:right;">Total custo da diferença</td>
                 <td id="cmvp-total-custo-diferenca" style="padding:6px 10px;text-align:right;"></td>
                 <td></td>
+                <td id="cmvp-total-cmv-vendas-reais" style="padding:6px 10px;text-align:right;"></td>
                 <td id="cmvp-total-cmv-calculado-produtos" style="padding:6px 10px;text-align:right;" title="Soma do CMV calculado por produto — confere com o resumo acima quando todo produto tem saldo inicial E final importados"></td>
               </tr>
             </tfoot>
@@ -1000,7 +1002,7 @@
       </div>
       <div style="margin-bottom:20px;">
         <label for="aloc-nota" style="display:block;font-size:11px;font-weight:600;color:var(--mt);margin-bottom:5px;">Nota (opcional)</label>
-        <input id="aloc-nota" type="text" placeholder="ex: rateio folha Rafael — 60% TF / 40% Rampa"
+        <input id="aloc-nota" type="text" placeholder="Digite aqui os detalhes desse lançamento"
           style="width:100%;border:1.5px solid var(--br);border-radius:8px;padding:9px 12px;font-size:13px;background:var(--s2);outline:none;" />
       </div>
 
@@ -2750,8 +2752,11 @@ function abrirModalSaldoMes(dados){
     el("saldo-mes-mes").innerHTML = '<option value="" disabled selected>Selecione...</option>' +
       MESES_NOME.map((nome,i)=>`<option value="${i+1}">${nome}</option>`).join("");
   }
-  el("saldo-mes-ano").value = "";
-  el("saldo-mes-mes").value = "";
+  // Pré-preenchido com o mês selecionado na tela, só por conveniência — o
+  // usuário ainda vê e confirma explicitamente antes de importar (a
+  // segurança está em SEMPRE mostrar esse passo, não em deixar em branco).
+  el("saldo-mes-ano").value = el("cmvp-ano").value || "";
+  el("saldo-mes-mes").value = el("cmvp-mes").value || "";
   el("saldo-mes-resumo").textContent = `${dados.length} produto(s) lido(s) do arquivo.`;
   el("saldo-mes-msg").classList.add("hidden");
   el("modal-saldo-mes-overlay").classList.remove("hidden");
@@ -2957,10 +2962,12 @@ function renderCmvParalelo(dados){
       <td style="padding:6px 10px;text-align:right;${corDif}">${fmt(p.diferenca)}</td>
       <td style="padding:6px 10px;text-align:right;${corDif}">${p.custoDiferenca==null ? "—" : formatarMoeda(p.custoDiferenca)}</td>
       <td style="padding:6px 10px;text-align:right;color:var(--mt);">${formatarMoeda(p.custoUnitario)}</td>
+      <td style="padding:6px 10px;text-align:right;">${formatarMoeda(p.cmvVendasReais)}</td>
       <td style="padding:6px 10px;text-align:right;">${p.cmvCalculadoReaisProduto==null ? "—" : formatarMoeda(p.cmvCalculadoReaisProduto)}</td>
     </tr>`;
-  }).join("") || `<tr><td colspan="13" style="text-align:center;color:var(--mt);padding:16px;">${soComDiferenca ? "Nenhum produto com diferença neste mês." : "Nenhum produto com saldo ou movimento neste mês."}</td></tr>`;
+  }).join("") || `<tr><td colspan="14" style="text-align:center;color:var(--mt);padding:16px;">${soComDiferenca ? "Nenhum produto com diferença neste mês." : "Nenhum produto com saldo ou movimento neste mês."}</td></tr>`;
   el("cmvp-total-custo-diferenca").textContent = formatarMoeda(dados.totalCustoDiferenca || 0);
+  el("cmvp-total-cmv-vendas-reais").textContent = formatarMoeda(produtos.reduce((s,p) => s + (p.cmvVendasReais || 0), 0));
   el("cmvp-total-cmv-calculado-produtos").textContent = formatarMoeda(dados.totalCmvCalculadoReaisProdutos || 0);
   el("tabela-cmv-paralelo-wrap").classList.remove("hidden");
 }
@@ -3520,11 +3527,11 @@ function inicializarFormFin(){
   if(!el("mf-mes").options.length){
     el("mf-mes").innerHTML = MESES_NOME.map((nome,i)=>`<option value="${i+1}">${nome}</option>`).join("");
   }
-  if(!el("mf-ano").value){
-    const hoje = new Date();
-    el("mf-ano").value = hoje.getFullYear();
-    el("mf-mes").value = hoje.getMonth() + 1;
-  }
+  // Sempre pré-preenche com o mês/ano que já está carregado na tela do DRE
+  // (não "hoje", nem sticky do último lançamento) — pedido do Rafael,
+  // 2026-12-03.
+  el("mf-ano").value = el("fin-ano").value || new Date().getFullYear();
+  el("mf-mes").value = el("fin-mes").value || (new Date().getMonth() + 1);
   el("mf-empresa").value = el("fin-empresa").value === "tf" ? "tf" : "rampa";
 }
 

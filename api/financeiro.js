@@ -2059,12 +2059,18 @@ async function montarCmvParalelo(empresa, ano, mes) {
     const comprasReaisProduto = comprasReaisPorProdutoMap.get(id) || 0;
     const finalReaisProduto = temFinalReal ? finalReal * custoUnitario : null;
     const cmvCalculadoReaisProduto = temFinalReal ? inicialReais + comprasReaisProduto - finalReaisProduto : null;
+    // CMV pela via "vendas" (pedido do Rafael, 2026-12-03): (vendas −
+    // devolução de venda) do mês × custo do produto cadastrado — NUNCA usa
+    // saldo inicial/final (diferente de cmvCalculadoReaisProduto, que é a
+    // fórmula clássica Estoque Inicial + Compras − Estoque Final), então
+    // fica disponível mesmo sem nenhum saldo importado pro produto.
+    const cmvVendasReais = (vendas - devolucaoVenda) * custoUnitario;
     return {
       produto_id: id, sku: cat?.sku || null, nome: cat?.nome || `Produto ${id}`,
       inicial, temInicial: inicialMap.has(id), compras, devolucaoCompra, vendas, devolucaoVenda, finalCalculado,
       finalReal, temFinalReal, diferenca,
       custoUnitario, custoDiferenca: diferenca != null ? diferenca * custoUnitario : null,
-      inicialReais, comprasReaisProduto, finalReaisProduto, cmvCalculadoReaisProduto,
+      inicialReais, comprasReaisProduto, finalReaisProduto, cmvVendasReais, cmvCalculadoReaisProduto,
     };
   });
   // Ordenado por descrição do produto (pedido do Rafael, 2026-11-25) — antes
