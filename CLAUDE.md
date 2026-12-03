@@ -1768,6 +1768,32 @@ números de "Estoque inicial"/"Compras"/"Estoque final" do topo podem ficar meno
 contam quem o relatório consegue calcular de ponta a ponta) — é o preço de nunca mais divergir da
 coluna, decisão explícita do Rafael.
 
+#### Custo de compra nunca incluía o IPI do item — gap de ~R$20 mil num único mês (achado e corrigido, 2026-12-03)
+Mesma investigação acima: mesmo com o resumo e a coluna já batendo entre si, o total de "Compras"
+ainda ficava bem abaixo do que a própria Tiny mostra. Rafael comparou direto na tela da Tiny: 10
+ordens de compra (Atendido) de setembro somando R$406.174,82, mais 6 notas de CTe de frete
+(R$24.684,40) vinculadas a essas mesmas ordens — total real **R$430.859,22**. Nosso app mostrava
+só R$402.820,52 (ou R$410.127,52 sem o filtro de saldo completo) — um gap de quase R$20-28 mil.
+
+Causa: `buscarOrdensCompraAtendidasDoMes` calculava o custo de cada item só como `preço × quantidade`
+(mais rateio de frete/desconto) — **nunca somava o IPI**, que cada item da OC carrega como campo
+próprio (`item.ipi`, percentual). Confirmado ao vivo, item a item, contra a Olist: o campo
+`totalPedidoCompra` da própria OC já é exatamente `totalProdutos − desconto + frete + Σ IPI` — a
+Tiny inclui o IPI no total da ordem, mas nosso rateio por produto nunca o capturava, subestimando
+sistematicamente o custo de TODA compra com IPI > 0 (a maioria).
+
+**Corrigido**: cada item agora soma `valorItem × ipi/100` ao seu custo antes do rateio de
+frete/desconto (que continua proporcional a `totalProdutos`, sem IPI — mesma base que a própria
+Tiny usa). Testado ao vivo: resincronizando setembro/Rampa com a correção, o total de compras foi
+pra **R$430.859,15** — bate com os R$430.859,22 do Rafael (7 centavos de diferença, arredondamento
+em centenas de itens, irrelevante). `estoque_movimentos_mensal.itens`/`olist_ordens_compra.itens`
+já guardava o campo `ipi` de cada item (preservado pela sincronização do espelho) — não precisou de
+nenhuma migration nem nova chamada à Olist, só usar um dado que já estava ali.
+**Efeito nos outros meses/empresas**: a mesma correção vale pra TF e pra qualquer mês — mas só
+um mês já resincronizado (`?acao=estoque-movimentos-sync`) depois desta correção reflete o IPI;
+meses antigos ficam com o valor subestimado até alguém clicar "Sincronizar compras + vendas do
+mês" de novo (ou um script forçar, como feito aqui pra setembro/Rampa).
+
 ### v2 do CMV Paralelo: rateio do desconto da OC + vínculo manual CTe↔OC (2026-11-26)
 
 Dois dos itens que ficavam pra "uma v2" (ver nota acima, que também corrige a descrição errada de

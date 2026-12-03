@@ -1784,8 +1784,16 @@ async function buscarOrdensCompraAtendidasDoMes(empresa, accessToken, ano, mes) 
       const quantidade = Number(item.quantidade) || 0;
       if (!produtoId || !quantidade) continue;
       const valorItem = (Number(item.preco) || 0) * quantidade;
+      // IPI (achado ao vivo, 2026-12-03, Rampa/setembro: Rafael comparou contra o
+      // total de OCs + CTe do próprio Tiny e sobrava ~R$20 mil) — `totalPedidoCompra`
+      // da própria OC já inclui o IPI de cada item (confirmado ao vivo:
+      // totalPedidoCompra = totalProdutos − desconto + frete + Σ IPI), mas até aqui
+      // nunca entrava no custo rateado por produto, só preço × quantidade. Rateio de
+      // frete/desconto continua proporcional a `totalProdutos` (sem IPI) — a mesma
+      // base que a própria Tiny usa.
+      const ipiItem = valorItem * (Number(item.ipi) || 0) / 100;
       const proporcao = totalProdutos > 0 ? valorItem / totalProdutos : 0;
-      const custoTotalItem = valorItem + frete * proporcao - desconto * proporcao;
+      const custoTotalItem = valorItem + ipiItem + frete * proporcao - desconto * proporcao;
       const acc = porProduto.get(produtoId) || { quantidade: 0, custoTotal: 0 };
       acc.quantidade += quantidade;
       acc.custoTotal += custoTotalItem;
