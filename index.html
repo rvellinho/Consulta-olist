@@ -1025,6 +1025,41 @@
   </div>
 </div>
 
+<!-- MODAL: confirmar mês/ano do saldo importado no CMV Paralelo — nunca usa o filtro da tela como
+     padrão (pedido do Rafael, 2026-12-02, depois de subir um saldo no mês errado por estar selecionado) -->
+<div id="modal-saldo-mes-overlay" class="overlay hidden" onclick="fecharModalSaldoMes(event)">
+  <div class="modal" style="max-width:420px;">
+    <div class="modal-hdr">
+      <div class="modal-av">📥</div>
+      <div class="modal-hdr-info">
+        <h2>De qual mês é esse saldo?</h2>
+        <p class="c-razao">O arquivo tem que ser o relatório de <strong>Saldos em Estoque</strong> da própria Tiny, exportado no <strong>último dia do mês</strong> considerado. Confirme abaixo de qual mês/ano é esse saldo — não usamos o mês selecionado na tela, pra evitar subir no mês errado.</p>
+      </div>
+      <button class="close-btn" onclick="fecharModalSaldoMes()">✕</button>
+    </div>
+    <div class="modal-body">
+      <div id="saldo-mes-msg" class="modal-msg hidden"></div>
+      <p style="font-size:13px;margin:0 0 14px;" id="saldo-mes-resumo">—</p>
+      <div style="display:flex;gap:10px;">
+        <div class="fg-sm" style="width:100px;">
+          <label>Ano</label>
+          <input type="number" id="saldo-mes-ano" />
+        </div>
+        <div class="fg-sm" style="flex:1;">
+          <label>Mês</label>
+          <select id="saldo-mes-mes">
+            <option value="" disabled selected>Selecione...</option>
+          </select>
+        </div>
+      </div>
+    </div>
+    <div class="modal-ftr">
+      <button class="btn-sec" onclick="fecharModalSaldoMes()">Cancelar</button>
+      <button class="btn-primary" onclick="confirmarImportarSaldoMes()">Confirmar e importar</button>
+    </div>
+  </div>
+</div>
+
 <!-- SheetJS: só pra ler .xls real (binário) do relatório "Saldos em Estoque" exportado da Tiny no CMV Paralelo -->
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script>
@@ -2694,25 +2729,64 @@ function importarSaldoCmvParalelo(input){
         if(sku===undefined || sku===null || String(sku).trim()==="") continue;
         dados.push({ sku: String(sku).trim(), quantidade: Number(linhas[i][idxFisico])||0 });
       }
-      const empresa = el("cmvp-empresa").value;
-      const ano = parseInt(el("cmvp-ano").value,10);
-      const mes = parseInt(el("cmvp-mes").value,10);
-      cmvpStatus(`Importando ${dados.length} produtos...`, "ok");
-      const r = await fetch("/api/financeiro?acao=estoque-saldo-importar", {
-        method:"POST", headers:{"Content-Type":"application/json"},
-        body: JSON.stringify({empresa, ano, mes, linhas: dados}),
-      });
-      const resp = await r.json();
-      if(!r.ok) throw new Error(resp.erro || `Erro ${r.status}`);
-      cmvpStatus(`Importado: ${resp.importados} produtos` + (resp.naoEncontrados?.length ? ` — ${resp.naoEncontrados.length} SKU(s) não encontrado(s) no catálogo` : ""), "ok");
-      carregarCmvParalelo();
+      abrirModalSaldoMes(dados);
     }catch(err){
-      cmvpStatus("Erro ao importar: " + err.message, "erro");
+      cmvpStatus("Erro ao ler o arquivo: " + err.message, "erro");
     }finally{
       input.value = "";
     }
   };
   reader.readAsArrayBuffer(file);
+}
+
+// Pede explicitamente o mês/ano do saldo — NUNCA usa o filtro da tela (cmvp-ano/
+// cmvp-mes) como padrão, pra não repetir o erro de subir no mês errado por
+// estar selecionado (achado ao vivo, 2026-12-02: saldo de dezembro gravado por
+// engano porque dezembro estava selecionado no filtro).
+let saldoMesPendente = null;
+function abrirModalSaldoMes(dados){
+  saldoMesPendente = dados;
+  if(!el("saldo-mes-mes").options.length || el("saldo-mes-mes").options.length===1){
+    el("saldo-mes-mes").innerHTML = '<option value="" disabled selected>Selecione...</option>' +
+      MESES_NOME.map((nome,i)=>`<option value="${i+1}">${nome}</option>`).join("");
+  }
+  el("saldo-mes-ano").value = "";
+  el("saldo-mes-mes").value = "";
+  el("saldo-mes-resumo").textContent = `${dados.length} produto(s) lido(s) do arquivo.`;
+  el("saldo-mes-msg").classList.add("hidden");
+  el("modal-saldo-mes-overlay").classList.remove("hidden");
+}
+function fecharModalSaldoMes(e){
+  if(e && e.target!==el("modal-saldo-mes-overlay")) return;
+  el("modal-saldo-mes-overlay").classList.add("hidden");
+  saldoMesPendente = null;
+}
+async function confirmarImportarSaldoMes(){
+  const ano = parseInt(el("saldo-mes-ano").value,10);
+  const mes = parseInt(el("saldo-mes-mes").value,10);
+  const msg = el("saldo-mes-msg");
+  if(!ano || !mes){
+    msg.textContent = "Escolha o ano e o mês.";
+    msg.classList.remove("hidden");
+    return;
+  }
+  if(!saldoMesPendente){ fecharModalSaldoMes(); return; }
+  try{
+    const empresa = el("cmvp-empresa").value;
+    cmvpStatus(`Importando ${saldoMesPendente.length} produtos pra ${MESES_NOME[mes-1]}/${ano}...`, "ok");
+    const r = await fetch("/api/financeiro?acao=estoque-saldo-importar", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({empresa, ano, mes, linhas: saldoMesPendente}),
+    });
+    const resp = await r.json();
+    if(!r.ok) throw new Error(resp.erro || `Erro ${r.status}`);
+    cmvpStatus(`Importado em ${MESES_NOME[mes-1]}/${ano}: ${resp.importados} produtos` + (resp.naoEncontrados?.length ? ` — SKU(s) não encontrado(s) no catálogo: ${resp.naoEncontrados.join(", ")}` : ""), "ok");
+    fecharModalSaldoMes();
+    if(parseInt(el("cmvp-ano").value,10)===ano && parseInt(el("cmvp-mes").value,10)===mes) carregarCmvParalelo();
+  }catch(err){
+    msg.textContent = "Erro ao importar: " + err.message;
+    msg.classList.remove("hidden");
+  }
 }
 
 async function sincronizarMovimentosCmvParalelo(){
