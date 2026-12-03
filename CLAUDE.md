@@ -1726,11 +1726,10 @@ isso detalhado, justamente pra poder ver onde está a diferença — preciso ter
   de `estoque_movimentos_mensal.custo_total` só daquele produto — já com rateio de frete da OC,
   pode diferir do `custoUnitario` corrente se o preço mudou desde a compra). Só calculável
   (`!= null`) quando o produto tem saldo final real importado, mesma condição do resumo.
-- **Rodapé soma a coluna nova** (`totalCmvCalculadoReaisProdutos`, retornado pela função) — serve
-  de conferência contra `resumoReais.cmvCalculadoReais` do resumo agregado. Pode divergir num
-  centavo se algum produto tiver só um dos dois extremos importado (inicial sem final, ou
-  vice-versa) — o resumo soma dois conjuntos de produtos independentes (quem tem inicial, quem
-  tem final), enquanto a coluna por produto só entra quando o produto tem os dois.
+- **Rodapé soma a coluna nova** (`totalCmvCalculadoReaisProdutos`, retornado pela função) — é a
+  MESMA soma que alimenta `resumoReais.cmvCalculadoReais` do resumo agregado desde a correção de
+  2026-12-03 (ver "Resumo agregado e coluna por produto nunca mais divergem" abaixo) — nunca mais
+  pode divergir, nem um centavo.
 - **Testado ao vivo** (Rampa, outubro/2026, via `vercel dev` lendo o mesmo Supabase de produção,
   sem bater na Olist — esse endpoint só lê dado já sincronizado): total da coluna nova
   (R$326.150,05) bateu **exatamente** com o CMV calculado do resumo agregado.
@@ -1740,6 +1739,34 @@ isso detalhado, justamente pra poder ver onde está a diferença — preciso ter
   (fora de escopo aqui). Por isso a comparação fica só do lado "calculado" — o Rafael usa a coluna
   "CMV calculado (produto)" pra achar visualmente produtos com custo zerado/inesperado ou volume
   fora do padrão, não pra bater produto a produto contra o DRE.
+
+#### Resumo agregado e coluna por produto nunca mais divergem (corrigido, 2026-12-03)
+Rafael apontou (Rampa/setembro) o resumo mostrando "CMV calculado" R$383.647,46 e a coluna "CMV
+calculado (produto)" somando R$376.340,46 no rodapé — rejeitou a explicação de que isso era
+esperado ("não importa a questão de saldo... eles têm que bater porque a origem deles tem que ser
+a mesma"): o resumo é só uma apresentação agregada do MESMO cálculo por produto, nunca uma conta
+paralela — se um produto entra na tabela, tem que entrar no resumo do mesmo jeito, e vice-versa.
+
+Causa: `estoqueInicialReais`/`estoqueFinalReais` do resumo somavam `inicialMap`/`finalRealMap`
+inteiros — TODO produto com aquele saldo importado, mesmo sem o outro saldo. Já a coluna "CMV
+calculado (produto)" só calcula pra quem tem os DOIS saldos (`temFinalReal`). No caso de setembro,
+3 produtos tinham só um saldo importado — entravam no "Estoque inicial"/"Compras" do resumo (que
+nunca checava os dois), mas nunca no "CMV calculado (produto)" da tabela, abrindo os R$7.307,00 de
+gap. Mesmo problema, maior escala, no "Diferença" do resumo vs. a nova coluna "Diferença CMV" (ver
+acima, 2026-12-03) — ali o gap batia R$7.535,60, porque "CMV (vendas)" nunca é null (soma todo
+produto) mas "CMV calculado (produto)" só soma quem tem os dois saldos.
+
+**Corrigido em `montarCmvParalelo`**: os 4 números do resumo (`estoqueInicialReais`, `comprasReais`,
+`estoqueFinalReais`, `cmvCalculadoReais`) agora são somados só sobre os produtos com
+`cmvCalculadoReaisProduto != null` — o MESMO filtro que a coluna já usa — em vez de duas contas
+agregadas independentes. `cmvCalculadoReais` do resumo passou a ser literalmente
+`totalCmvCalculadoReaisProdutos` (a mesma variável, não só o mesmo valor) — por construção, nunca
+mais pode divergir da coluna. Testado ao vivo (Rampa/setembro): resumo e rodapé bateram
+**exatamente** (`CMV calculado` R$376.340,46 nos dois, `Diferença` -R$33.215,64 nos dois).
+**Efeito colateral esperado**: como o resumo passou a excluir produto com saldo incompleto, os
+números de "Estoque inicial"/"Compras"/"Estoque final" do topo podem ficar menores que antes (só
+contam quem o relatório consegue calcular de ponta a ponta) — é o preço de nunca mais divergir da
+coluna, decisão explícita do Rafael.
 
 ### v2 do CMV Paralelo: rateio do desconto da OC + vínculo manual CTe↔OC (2026-11-26)
 

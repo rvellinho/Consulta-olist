@@ -2076,7 +2076,6 @@ async function montarCmvParalelo(empresa, ano, mes) {
   // Compras em R$ já vêm com o rateio de frete da própria OC aplicado (ver
   // "CMV paralelo" no CLAUDE.md) — só tipo "compra" tem custo_total gravado;
   // venda/devolução são só quantidade, nunca entraram em R$ nesse relatório.
-  let comprasReais = 0;
   const comprasReaisPorProdutoMap = new Map();
   for (const m of (parseJSON(rMov.text) || [])) {
     const mapa = mapaPorTipo[m.tipo];
@@ -2084,9 +2083,7 @@ async function montarCmvParalelo(empresa, ano, mes) {
     const id = Number(m.produto_id);
     mapa.set(id, (mapa.get(id) || 0) + (Number(m.quantidade) || 0));
     if (m.tipo === "compra") {
-      const custo = Number(m.custo_total) || 0;
-      comprasReais += custo;
-      comprasReaisPorProdutoMap.set(id, (comprasReaisPorProdutoMap.get(id) || 0) + custo);
+      comprasReaisPorProdutoMap.set(id, (comprasReaisPorProdutoMap.get(id) || 0) + (Number(m.custo_total) || 0));
     }
   }
 
@@ -2136,11 +2133,17 @@ async function montarCmvParalelo(empresa, ano, mes) {
   // era por |diferença| decrescente, difícil de acompanhar na tela.
   produtos.sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
   const totalCustoDiferenca = produtos.reduce((s, p) => s + (p.custoDiferenca || 0), 0);
-  // Soma dos CMV calculados por produto — serve de conferência contra
-  // resumoReais.cmvCalculadoReais abaixo. Pode divergir num centavo quando um
-  // produto tem inicial importado mas não final (ou vice-versa): o resumo
-  // soma inicial/final de conjuntos de produtos independentes, enquanto aqui
-  // só entra quem tem os dois — caso raro, de propósito (ver cálculo acima).
+  // Soma dos CMV calculados por produto — é a MESMA soma que alimenta o
+  // resumo agregado logo abaixo (nunca uma conta à parte — pedido explícito
+  // do Rafael, 2026-12-03: "a origem deles tem que ser a mesma", depois de
+  // achar o resumo e esta coluna divergindo R$7.307,00 em Rampa/setembro).
+  // Antes, o resumo somava estoqueInicialReais/estoqueFinalReais de TODO
+  // produto com aquele saldo importado, mesmo sem o outro saldo — um produto
+  // com inicial mas sem final entrava no "Estoque inicial" do resumo, mas
+  // nunca no "CMV calculado (produto)" da tabela (que exige os dois). Agora
+  // os 4 números do resumo (inicial/compras/final/calculado) são somados só
+  // sobre o MESMO conjunto de produtos que a coluna usa (quem tem inicial E
+  // final) — por construção, nunca mais podem divergir.
   const totalCmvCalculadoReaisProdutos = produtos.reduce((s, p) => s + (p.cmvCalculadoReaisProduto || 0), 0);
 
   // CMV em R$ pela fórmula clássica (Estoque Inicial + Compras − Estoque
@@ -2152,12 +2155,16 @@ async function montarCmvParalelo(empresa, ano, mes) {
   // perda, quebra, timing de lançamento — nunca um erro de cálculo em si.
   // Só é possível calcular quando os dois extremos (saldo inicial E final)
   // já foram importados — ver temSaldoInicial/temSaldoFinal.
-  let estoqueInicialReais = 0, estoqueFinalReais = 0;
-  for (const id of inicialMap.keys()) estoqueInicialReais += inicialMap.get(id) * custoDoMes(id);
-  for (const id of finalRealMap.keys()) estoqueFinalReais += finalRealMap.get(id) * custoDoMes(id);
-  const cmvCalculadoReais = estoqueInicialReais + comprasReais - estoqueFinalReais;
+  let estoqueInicialReais = 0, comprasReaisResumo = 0, estoqueFinalReais = 0;
+  for (const p of produtos) {
+    if (p.cmvCalculadoReaisProduto == null) continue; // mesma exigência da coluna: inicial E final
+    estoqueInicialReais += p.inicialReais;
+    comprasReaisResumo += p.comprasReaisProduto;
+    estoqueFinalReais += p.finalReaisProduto;
+  }
+  const cmvCalculadoReais = totalCmvCalculadoReaisProdutos;
   const resumoReais = {
-    estoqueInicialReais, comprasReais, estoqueFinalReais, cmvCalculadoReais,
+    estoqueInicialReais, comprasReais: comprasReaisResumo, estoqueFinalReais, cmvCalculadoReais,
     cmvRealReais: cmvReal, diferencaReais: cmvCalculadoReais - cmvReal,
     calculavel: inicialMap.size > 0 && finalRealMap.size > 0,
   };
