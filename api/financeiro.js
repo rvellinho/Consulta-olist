@@ -19,6 +19,11 @@
 const https = require("https");
 const { getAccessToken } = require("./_lib/olist-auth");
 const { getConfigEmpresa } = require("./_lib/empresas");
+// Mesmos filtros de exclusão que relatorio_cache já aplica (venda futura
+// "Simples Faturamento" e remessa de garantia — ver "2026-12-02" no
+// CLAUDE.md) — usados em buscarVendasDoMes (CMV Paralelo) pra não contar
+// como venda real uma nota que o Relatório de Vendas/DRE já exclui.
+const { temMarcador, MARCADOR_VENDA_FUTURA_EXCLUIR, naturezaProdutoExcluida } = require("./_lib/relatorio-coleta");
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_KEY;
@@ -1922,6 +1927,11 @@ async function buscarVendasDoMes(tokenV2, ano, mes) {
 
   const notasSaida = await buscarNotasComDetalhe(tokenV2, "S", ano, mes);
   for (const { nota, detalhe } of notasSaida) {
+    // Mesma exclusão que relatorio_cache já aplica (nunca contava aqui até
+    // 2026-12-03) — sem isso, uma nota de cobrança de venda futura (duplicada
+    // da remessa real) ou de remessa em garantia inflava "vendas" e, com
+    // isso, o CMV (vendas) do CMV Paralelo, divergindo do CMV real do DRE.
+    if (temMarcador(detalhe, MARCADOR_VENDA_FUTURA_EXCLUIR) || naturezaProdutoExcluida(detalhe)) continue;
     const ehDevolucaoCompra = FINALIDADES_DEVOLUCAO.includes(String(detalhe?.finalidade));
     const tipo = ehDevolucaoCompra ? "devolucao_compra" : "venda";
     linhas.push(...movimentosPorProduto(ano, mes, nota.id, tipo, nota.data_emissao, detalhe?.itens));
@@ -1962,6 +1972,21 @@ async function executarMovimentosSync(empresa, ano, mes) {
   // separado só pro retorno informativo do botão "Sincronizar agora".
   const movimentosVenda = await buscarVendasDoMes(tokenV2, ano, mes);
   await upsertMovimentos(empresa, movimentosVenda);
+
+  // Limpa venda/devolução que ficaram órfãs de uma execução ANTERIOR — ex:
+  // nota que passou a ser excluída agora (venda futura/garantia, filtro
+  // adicionado em 2026-12-03) — pra não ficarem presas pra sempre (mesmo
+  // "upsert nunca apaga" de sempre, CLAUDE.md "Erros conhecidos" nº
+  // 6/9/11/18). Só DEPOIS do upsert acima ter sucesso, nunca antes — um
+  // fetch que falhe no meio (rate-limit, timeout) não apaga dado bom que já
+  // estava lá. Nunca toca em "compra", tratada em fase própria acima.
+  for (const tipo of ["venda", "devolucao_compra", "devolucao_venda"]) {
+    const idsFrescos = [...new Set(movimentosVenda.filter(l => l.tipo === tipo).map(l => l.origem_id))];
+    const filtroIds = idsFrescos.length ? `&origem_id=not.in.(${idsFrescos.join(",")})` : "";
+    await httpsRequest("DELETE", supaHost(),
+      `/rest/v1/estoque_movimentos_mensal?empresa=eq.${empresa}&ano=eq.${ano}&mes=eq.${mes}&tipo=eq.${tipo}${filtroIds}`,
+      null, { ...supaHeaders, Prefer: "return=minimal" });
+  }
   const contarTipo = (tipo) => movimentosVenda.filter(l => l.tipo === tipo).length;
 
   return {
@@ -1980,8 +2005,12 @@ async function executarMovimentosSync(empresa, ano, mes) {
 // fórmula clássica (Estoque Inicial + Compras − Estoque Final) do CMV
 // Paralelo. Mesma tabela/filtro que o DRE usa pro bloco de Estoques (4.01).
 async function buscarCmvRealDoMes(empresa, ano, mes) {
+  // Precisa somar "cmv" E "cmv_devolucao" — o bloco 4.01 do DRE mostra os
+  // dois juntos (Vendas − Devoluções); só "cmv" (achado ao vivo, 2026-12-03)
+  // deixava esse resumo R$184,50 maior que o DRE de verdade pra novembro/
+  // Rampa, por nunca descontar a devolução de venda do mês.
   const r = await httpsRequest("GET", supaHost(),
-    `/rest/v1/financeiro_mensal?empresa=eq.${empresa}&ano=eq.${ano}&mes=eq.${mes}&titulo_tipo=eq.cmv&select=valor`,
+    `/rest/v1/financeiro_mensal?empresa=eq.${empresa}&ano=eq.${ano}&mes=eq.${mes}&titulo_tipo=in.(cmv,cmv_devolucao)&select=valor`,
     null, supaHeaders);
   const linhas = parseJSON(r.text) || [];
   return linhas.reduce((s, l) => s + (Number(l.valor) || 0), 0);
