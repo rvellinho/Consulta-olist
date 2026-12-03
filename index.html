@@ -2934,6 +2934,14 @@ function renderCmvParalelo(dados){
   const avisos = [];
   if(!dados.temSaldoInicial) avisos.push(`Falta importar o saldo de fechamento de ${MESES_NOME[dados.anterior.mes-1]}/${dados.anterior.ano} (estoque inicial deste mês).`);
   if(!dados.temSaldoFinal) avisos.push(`Falta importar o saldo de fechamento deste mês (estoque final real).`);
+  if(dados.avisoSaldoPresumido && dados.avisoSaldoPresumido.length){
+    const lista = dados.avisoSaldoPresumido.map(p => p.sku || p.nome).join(", ");
+    avisos.push(`⚠ ${dados.avisoSaldoPresumido.length} produto(s) já cadastrados (provavelmente inativados) não vieram no saldo de fechamento deste mês — saldo final presumido como 0 (marcado com * na tabela): ${lista}.`);
+  }
+  if(dados.avisoSemCadastro && dados.avisoSemCadastro.length){
+    const lista = dados.avisoSemCadastro.map(p => p.nome).join(", ");
+    avisos.push(`⚠ ${dados.avisoSemCadastro.length} produto(s) com compra/venda neste mês não estão no nosso catálogo — não é possível presumir o saldo deles, e por isso ficam de fora do CMV calculado: ${lista}. Rode "Atualizar Catálogo Agora" na aba Estoque pra cadastrá-los.`);
+  }
   if(avisos.length){
     el("cmvp-avisos").classList.remove("hidden");
     el("cmvp-avisos").innerHTML = avisos.join("<br>");
@@ -2978,7 +2986,7 @@ function renderCmvParalelo(dados){
       <td style="${pad}text-align:right;white-space:nowrap;">${fmt(p.vendas)}</td>
       <td style="${pad}text-align:right;color:var(--mt);white-space:nowrap;">${fmtDevol(p.devolucaoVenda)}</td>
       <td style="${pad}text-align:right;white-space:nowrap;">${fmt(p.finalCalculado)}</td>
-      <td style="${pad}text-align:right;white-space:nowrap;">${p.temFinalReal ? fmt(p.finalReal) : "—"}</td>
+      <td style="${pad}text-align:right;white-space:nowrap;${p.finalPresumido?"color:var(--mt);font-style:italic;":""}" title="${p.finalPresumido?"Saldo não importado neste mês — presumido 0 (produto já cadastrado, provavelmente inativado)":""}">${p.temFinalReal ? fmt(p.finalReal) : (p.finalPresumido ? fmt(p.finalReal)+"*" : "—")}</td>
       <td style="${pad}text-align:right;white-space:nowrap;${corDif}">${fmt(p.diferenca)}</td>
       <td style="${pad}text-align:right;white-space:nowrap;${corDif}">${p.custoDiferenca==null ? "—" : formatarMoeda(p.custoDiferenca)}</td>
       <td style="${pad}text-align:right;color:var(--mt);white-space:nowrap;">${formatarMoeda(p.custoUnitario)}</td>

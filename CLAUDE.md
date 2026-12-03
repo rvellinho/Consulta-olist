@@ -1794,6 +1794,55 @@ um mês já resincronizado (`?acao=estoque-movimentos-sync`) depois desta corre�
 meses antigos ficam com o valor subestimado até alguém clicar "Sincronizar compras + vendas do
 mês" de novo (ou um script forçar, como feito aqui pra setembro/Rampa).
 
+#### Produto excluído silenciosamente por falta de saldo → presunção de saldo zero pra produto já conhecido, com aviso visível (decisão do Rafael, 2026-12-03)
+Mesmo depois do fix do IPI acima, o "Compras" exibido no resumo (R$422.760,34) ainda ficava
+R$8.098,81 abaixo do total bruto já confirmado por SQL (R$430.859,15) — gap causado por 3
+produtos (PCO221110C/112C/117C, Compensado Plastificado Pinus) que tinham movimento de compra em
+setembro mas nenhuma linha em `estoque_saldo_mensal` (nem inicial, nem final) pra esse mês — por
+desenho (ver "Resumo agregado e coluna por produto nunca mais divergem" acima), um produto sem
+saldo final importado tem `cmvCalculadoReaisProduto=null` e é excluído tanto da coluna quanto do
+resumo. Rafael rejeitou essa exclusão silenciosa de frente:
+
+> "Mas isso não pode acontecer. Então, tudo tem que ser considerado... a gente tem que ter um
+> banco de dados dos nossos produtos com todos os SKU, independente de vir em relatório ou não.
+> Então, se o produto apareceu pelo menos uma vez já em algum relatório, ele tem que estar no
+> nosso banco de dados. A partir do momento que eu coloco que eu subo um saldo de estoque, se o
+> produto estiver lá, beleza, eu pego o saldo dele. Agora, se ele não existir, eu vou presumir
+> que esse saldo é zero. Ou seja, provavelmente esse produto foi inativado e por isso não
+> apareceu no relatório... a primeira vez que um produto aparecer em qualquer tipo de relatório
+> que a gente buscar, ele já tem que ser incluído no nosso banco de dados e a partir daí ser
+> monitorado para sempre."
+
+Conferido ao vivo: os 3 produtos JÁ estão em `estoque_catalogo` (nosso cadastro permanente, que
+desde 2026-11-23 já retém produto inativado pra sempre — ver "produto inativado na Tiny perdia o
+custo no CMV" acima), todos com `ativo=false` — batendo exatamente com a hipótese do Rafael
+(comprado, vendido, depois inativado, por isso ficou fora da planilha "Saldos em Estoque"
+exportada da Tiny naquele mês).
+
+- **`estoque_catalogo` já É o "banco de dados dos nossos produtos"** que o Rafael pediu — é
+  sincronizado diariamente e retém produto inativo pra sempre, então não precisou de nenhuma
+  tabela nova. A mudança foi só em `montarCmvParalelo`: produto presente em `estoque_catalogo`
+  (`estaNoCatalogo`, mesmo inativo) mas sem linha em `estoque_saldo_mensal` pro saldo final do
+  mês (`!temFinalReal`) tem o saldo final **presumido como 0** (`finalPresumido=true`) em vez de
+  excluído (`cmvCalculadoReaisProduto` deixa de ser `null` pra esse caso) — participa normalmente
+  do cálculo (inicial + compras − final presumido), da coluna por produto E do resumo agregado.
+- **Produto com movimento mas que nem está em `estoque_catalogo`** (nunca visto em nenhuma
+  sincronização) continua excluído — não dá pra presumir nada sobre um produto totalmente
+  desconhecido (pode estar ativo com estoque real, só nunca classificado) — mas isso também é
+  sinalizado (`avisoSemCadastro`), nunca descartado em silêncio; a saída recomendada na tela é
+  rodar "Atualizar Catálogo Agora" (aba Estoque), que é o mecanismo que já registra qualquer
+  produto retornado pela Olist (`situacao=A` e `I`) nesse cadastro permanente.
+- **Nunca mais silencioso**: a função devolve `avisoSaldoPresumido`/`avisoSemCadastro` (lista de
+  produtos em cada situação), renderizados no `cmvp-avisos` da tela (mesmo aviso vermelho já
+  usado pra "falta importar saldo"), e cada linha presumida na tabela ganha um `*` no "Final real
+  (Tiny)" com tooltip explicando a presunção — nunca um "—" indistinguível de "não calculável".
+- **Testado ao vivo** (Rampa/setembro, via `vercel dev` local): `avisoSaldoPresumido` lista os 3
+  SKUs esperados, `avisoSemCadastro` vazio (os 3 já tinham cadastro); resumo "Compras" passou a
+  **R$430.859,15** (bate exatamente com o total bruto já confirmado por SQL/Tiny), "CMV
+  calculado" R$404.379,09, "Diferença" -R$5.177,01 (bem menor que antes — a exclusão desses 3
+  produtos era a maior parte do gap residual). Confirmado na tela (aba CMV Paralelo): aviso
+  vermelho citando os 3 SKUs, linha de cada um mostrando "0*" em itálico na coluna "Final real".
+
 ### v2 do CMV Paralelo: rateio do desconto da OC + vínculo manual CTe↔OC (2026-11-26)
 
 Dois dos itens que ficavam pra "uma v2" (ver nota acima, que também corrige a descrição errada de

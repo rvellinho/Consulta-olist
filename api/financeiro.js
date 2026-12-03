@@ -2060,7 +2060,7 @@ async function montarCmvParalelo(empresa, ano, mes) {
     httpsRequest("GET", supaHost(), `/rest/v1/estoque_saldo_mensal?empresa=eq.${empresa}&ano=eq.${anterior.ano}&mes=eq.${anterior.mes}&select=produto_id,quantidade`, null, supaHeaders),
     httpsRequest("GET", supaHost(), `/rest/v1/estoque_saldo_mensal?empresa=eq.${empresa}&ano=eq.${ano}&mes=eq.${mes}&select=produto_id,quantidade`, null, supaHeaders),
     httpsRequest("GET", supaHost(), `/rest/v1/estoque_movimentos_mensal?empresa=eq.${empresa}&ano=eq.${ano}&mes=eq.${mes}&select=produto_id,tipo,quantidade,custo_total`, null, supaHeaders),
-    httpsRequest("GET", supaHost(), `/rest/v1/estoque_catalogo?empresa=eq.${empresa}&select=produto_id,sku,nome`, null, supaHeaders),
+    httpsRequest("GET", supaHost(), `/rest/v1/estoque_catalogo?empresa=eq.${empresa}&select=produto_id,sku,nome,ativo`, null, supaHeaders),
     lerCustoAtualCatalogo(empresa),
     lerCustoCongeladoMes(empresa, ano, mes),
     buscarCmvRealDoMes(empresa, ano, mes),
@@ -2103,12 +2103,29 @@ async function montarCmvParalelo(empresa, ano, mes) {
     const vendas = vendasMap.get(id) || 0;
     const devolucaoVenda = devVendaMap.get(id) || 0;
     const finalCalculado = inicial + (compras - devolucaoCompra) - (vendas - devolucaoVenda);
-    const temFinalReal = finalRealMap.has(id);
-    const finalReal = temFinalReal ? finalRealMap.get(id) : null;
     const cat = catalogoMap.get(id);
+    const estaNoCatalogo = !!cat;
+    const temFinalReal = finalRealMap.has(id);
+    // Pedido do Rafael (2026-12-03): "a gente tem que ter um banco de dados
+    // dos nossos produtos... se o produto não existir, eu vou presumir que
+    // esse saldo é zero" — produto que já está no nosso cadastro (mesmo
+    // inativo — estoque_catalogo retém produto inativado pra sempre, ver
+    // CLAUDE.md "produto inativado na Tiny perdia o custo no CMV") mas sem
+    // saldo de fechamento importado pro mês tem o saldo presumido como ZERO
+    // (provável inativação depois da última compra/venda, por isso ficou de
+    // fora da planilha "Saldos em Estoque" exportada da Tiny) em vez de
+    // excluído do cálculo. Isso NUNCA é silencioso — ver avisoSaldoPresumido
+    // no retorno desta função, sinalizado na tela. Produto que nem está no
+    // catálogo (nunca visto antes em nenhuma sincronização) continua
+    // null/excluído — não dá pra presumir nada sobre algo totalmente
+    // desconhecido — mas também é sinalizado (avisoSemCadastro), nunca só
+    // descartado em silêncio.
+    const finalPresumido = !temFinalReal && estaNoCatalogo;
+    const finalConsiderado = temFinalReal || finalPresumido;
+    const finalReal = finalConsiderado ? (temFinalReal ? finalRealMap.get(id) : 0) : null;
     // Sinal invertido a pedido do Rafael (2026-11-25): diferença = real − calculado
     // (positivo quando falta no calculado, negativo quando sobra).
-    const diferenca = temFinalReal ? finalReal - finalCalculado : null;
+    const diferenca = finalConsiderado ? finalReal - finalCalculado : null;
     const custoUnitario = custoDoMes(id);
     // Detalhamento em R$ por produto (pedido do Rafael, 2026-11-26: "quero
     // isso detalhado... preciso ter a visão por produto", respondendo ao
@@ -2121,8 +2138,8 @@ async function montarCmvParalelo(empresa, ano, mes) {
     // saldo final real importado (mesma condição de `calculavel` do resumo).
     const inicialReais = inicial * custoUnitario;
     const comprasReaisProduto = comprasReaisPorProdutoMap.get(id) || 0;
-    const finalReaisProduto = temFinalReal ? finalReal * custoUnitario : null;
-    const cmvCalculadoReaisProduto = temFinalReal ? inicialReais + comprasReaisProduto - finalReaisProduto : null;
+    const finalReaisProduto = finalConsiderado ? finalReal * custoUnitario : null;
+    const cmvCalculadoReaisProduto = finalConsiderado ? inicialReais + comprasReaisProduto - finalReaisProduto : null;
     // CMV pela via "vendas" (pedido do Rafael, 2026-12-03): (vendas −
     // devolução de venda) do mês × custo do produto cadastrado — NUNCA usa
     // saldo inicial/final (diferente de cmvCalculadoReaisProduto, que é a
@@ -2132,7 +2149,7 @@ async function montarCmvParalelo(empresa, ano, mes) {
     return {
       produto_id: id, sku: cat?.sku || null, nome: cat?.nome || `Produto ${id}`,
       inicial, temInicial: inicialMap.has(id), compras, devolucaoCompra, vendas, devolucaoVenda, finalCalculado,
-      finalReal, temFinalReal, diferenca,
+      finalReal, temFinalReal, finalPresumido, estaNoCatalogo, diferenca,
       custoUnitario, custoDiferenca: diferenca != null ? diferenca * custoUnitario : null,
       inicialReais, comprasReaisProduto, finalReaisProduto, cmvVendasReais, cmvCalculadoReaisProduto,
     };
@@ -2177,9 +2194,23 @@ async function montarCmvParalelo(empresa, ano, mes) {
     calculavel: inicialMap.size > 0 && finalRealMap.size > 0,
   };
 
+  // Avisos visíveis (pedido do Rafael, 2026-12-03: "nunca pode ficar
+  // silencioso") — nunca exclui um produto sem dizer por quê:
+  // - avisoSaldoPresumido: produto conhecido (já no catálogo, mesmo
+  //   inativo) sem saldo de fechamento importado pro mês — teve o saldo
+  //   presumido como zero (ver finalPresumido acima), mas isso é informado.
+  // - avisoSemCadastro: produto com movimento (compra/venda) que nem está
+  //   no catálogo — não dá pra presumir nada, continua excluído do cálculo,
+  //   mas sinalizado pra investigação (rodar "Atualizar Catálogo Agora").
+  const avisoSaldoPresumido = produtos.filter(p => p.finalPresumido)
+    .map(p => ({ produto_id: p.produto_id, sku: p.sku, nome: p.nome }));
+  const avisoSemCadastro = produtos.filter(p => !p.estaNoCatalogo)
+    .map(p => ({ produto_id: p.produto_id, nome: p.nome }));
+
   return {
     ano, mes, anterior, totalCustoDiferenca, totalCmvCalculadoReaisProdutos, resumoReais,
     temSaldoInicial: inicialMap.size > 0, temSaldoFinal: finalRealMap.size > 0,
+    avisoSaldoPresumido, avisoSemCadastro,
     produtos,
   };
 }
