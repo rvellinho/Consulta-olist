@@ -493,6 +493,20 @@ function dataBRparaISO(dataBR) {
 const CNPJ_TF = "51251441000105";
 function limparCnpj(v) { return String(v || "").replace(/\D/g, ""); }
 
+// --- subsídio intercompany Rampa→TF, só no CMV Paralelo (pedido do Rafael, 2026-12-04) ---
+// A Rampa vende pra TF por um preço de transferência de ~35% do custo real
+// (decisão de negócio, não documentada em lugar nenhum da Tiny) — isso faz o
+// "Compras" do CMV Paralelo da TF (que usa o valor REAL da OC/nota) ficar
+// sempre subestimado nas compras cujo fornecedor é a Rampa, gerando uma
+// divergência crônica e esperada contra o CMV real do DRE (que usa o custo
+// cadastrado no produto, não o preço pago). Achado via SQL em
+// olist_ordens_compra (empresa='tf', contato_nome ilike '%rampa%') — mesmo
+// contato em todas as OCs testadas, então um ID fixo, igual CNPJ_TF acima
+// (só que no sentido contrário: TF comprando da Rampa, não Rampa vendendo
+// pra TF).
+const CONTATO_ID_RAMPA_NA_TF = 893104135;
+const FATOR_SUBSIDIO_INTERCOMPANY_TF = 1 / 0.35 - 1; // custo real ≈ valor pago / 0,35
+
 // --- intercompany MANUAL (despesas) — redesenho 2026-11-24, decisão do Rafael ---
 // O boolean `intercompany` em financeiro_mensal (acima) resolvia só o caso
 // automático (receita/CMV da Rampa) e, pro caso manual, só permitia tudo ou
@@ -2122,15 +2136,23 @@ async function buscarCmvRealDoMes(empresa, ano, mes) {
 
 async function montarCmvParalelo(empresa, ano, mes) {
   const anterior = mesAlvoAnterior(ano, mes);
-  const [rInicial, rFinal, rMov, rCatalogo, custoAtualMap, custoCongeladoMap, cmvReal] = await Promise.all([
+  // Só pra TF: lista as OCs cujo fornecedor é a Rampa (ver "subsídio
+  // intercompany" acima) — pra empresa==='rampa' isso nunca é usado, então
+  // nem faz a chamada.
+  const rOrdensRampaPromise = empresa === "tf"
+    ? httpsRequest("GET", supaHost(), `/rest/v1/olist_ordens_compra?empresa=eq.tf&contato_id=eq.${CONTATO_ID_RAMPA_NA_TF}&select=id`, null, supaHeaders)
+    : Promise.resolve(null);
+  const [rInicial, rFinal, rMov, rCatalogo, custoAtualMap, custoCongeladoMap, cmvReal, rOrdensRampa] = await Promise.all([
     httpsRequest("GET", supaHost(), `/rest/v1/estoque_saldo_mensal?empresa=eq.${empresa}&ano=eq.${anterior.ano}&mes=eq.${anterior.mes}&select=produto_id,quantidade`, null, supaHeaders),
     httpsRequest("GET", supaHost(), `/rest/v1/estoque_saldo_mensal?empresa=eq.${empresa}&ano=eq.${ano}&mes=eq.${mes}&select=produto_id,quantidade`, null, supaHeaders),
-    httpsRequest("GET", supaHost(), `/rest/v1/estoque_movimentos_mensal?empresa=eq.${empresa}&ano=eq.${ano}&mes=eq.${mes}&select=produto_id,tipo,quantidade,custo_total`, null, supaHeaders),
+    httpsRequest("GET", supaHost(), `/rest/v1/estoque_movimentos_mensal?empresa=eq.${empresa}&ano=eq.${ano}&mes=eq.${mes}&select=produto_id,tipo,quantidade,custo_total,origem_id`, null, supaHeaders),
     httpsRequest("GET", supaHost(), `/rest/v1/estoque_catalogo?empresa=eq.${empresa}&select=produto_id,sku,nome,ativo`, null, supaHeaders),
     lerCustoAtualCatalogo(empresa),
     lerCustoCongeladoMes(empresa, ano, mes),
     buscarCmvRealDoMes(empresa, ano, mes),
+    rOrdensRampaPromise,
   ]);
+  const idsOrdensRampaTF = rOrdensRampa ? new Set((parseJSON(rOrdensRampa.text) || []).map(o => Number(o.id))) : null;
   const inicialMap = new Map((parseJSON(rInicial.text) || []).map(l => [Number(l.produto_id), Number(l.quantidade) || 0]));
   const finalRealMap = new Map((parseJSON(rFinal.text) || []).map(l => [Number(l.produto_id), Number(l.quantidade) || 0]));
   const catalogoMap = new Map((parseJSON(rCatalogo.text) || []).map(l => [Number(l.produto_id), l]));
@@ -2151,6 +2173,9 @@ async function montarCmvParalelo(empresa, ano, mes) {
   // "CMV paralelo" no CLAUDE.md) — só tipo "compra" tem custo_total gravado;
   // venda/devolução são só quantidade, nunca entraram em R$ nesse relatório.
   const comprasReaisPorProdutoMap = new Map();
+  // Só preenchido pra TF (idsOrdensRampaTF null em Rampa) — soma bruta das
+  // compras cujo fornecedor é a Rampa, usada no subsídio intercompany abaixo.
+  let comprasIntercompanyReais = 0;
   for (const m of (parseJSON(rMov.text) || [])) {
     const mapa = mapaPorTipo[m.tipo];
     if (!mapa) continue;
@@ -2158,6 +2183,9 @@ async function montarCmvParalelo(empresa, ano, mes) {
     mapa.set(id, (mapa.get(id) || 0) + (Number(m.quantidade) || 0));
     if (m.tipo === "compra") {
       comprasReaisPorProdutoMap.set(id, (comprasReaisPorProdutoMap.get(id) || 0) + (Number(m.custo_total) || 0));
+      if (idsOrdensRampaTF && idsOrdensRampaTF.has(Number(m.origem_id))) {
+        comprasIntercompanyReais += Number(m.custo_total) || 0;
+      }
     }
   }
 
@@ -2254,11 +2282,19 @@ async function montarCmvParalelo(empresa, ano, mes) {
     estoqueFinalReais += p.finalReaisProduto;
   }
   const cmvCalculadoReais = totalCmvCalculadoReaisProdutos;
+  const diferencaReais = cmvCalculadoReais - cmvReal;
   const resumoReais = {
     estoqueInicialReais, comprasReais: comprasReaisResumo, estoqueFinalReais, cmvCalculadoReais,
-    cmvRealReais: cmvReal, diferencaReais: cmvCalculadoReais - cmvReal,
+    cmvRealReais: cmvReal, diferencaReais,
     calculavel: inicialMap.size > 0 && finalRealMap.size > 0,
   };
+  // Subsídio intercompany Rampa→TF (ver CONTATO_ID_RAMPA_NA_TF acima) — só
+  // calculado/exibido pra TF; em Rampa os dois campos ficam ausentes (não
+  // null) pro frontend simplesmente não mostrar a coluna extra.
+  if (empresa === "tf") {
+    resumoReais.subsidioIntercompanyTF = comprasIntercompanyReais * FATOR_SUBSIDIO_INTERCOMPANY_TF;
+    resumoReais.diferencaAjustadaTF = diferencaReais + resumoReais.subsidioIntercompanyTF;
+  }
 
   // Avisos visíveis (pedido do Rafael, 2026-12-03: "nunca pode ficar
   // silencioso") — nunca exclui um produto sem dizer por quê:

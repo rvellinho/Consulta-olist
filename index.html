@@ -522,6 +522,8 @@
         <div><span style="color:var(--mt);">(=) CMV calculado</span><br><strong id="cmvp-r-calculado"></strong></div>
         <div><span style="color:var(--mt);">CMV real (DRE)</span><br><strong id="cmvp-r-real"></strong></div>
         <div><span style="color:var(--mt);">Diferença</span><br><strong id="cmvp-r-diferenca"></strong></div>
+        <div id="cmvp-r-subsidio-wrap" class="hidden"><span style="color:var(--mt);">Subsídio Rampa→TF</span><br><strong id="cmvp-r-subsidio"></strong></div>
+        <div id="cmvp-r-dif-ajustada-wrap" class="hidden"><span style="color:var(--mt);">Diferença ajustada (sem subsídio)</span><br><strong id="cmvp-r-dif-ajustada"></strong></div>
       </div>
     </div>
     <div id="tabela-cmv-paralelo-wrap" class="hidden">
@@ -3098,6 +3100,18 @@ function renderCmvParalelo(dados){
     const elDif = el("cmvp-r-diferenca");
     elDif.textContent = formatarMoeda(resumo.diferencaReais);
     elDif.style.color = resumo.diferencaReais < -1 ? "var(--red)" : "";
+    // Subsídio intercompany Rampa→TF (ver CLAUDE.md) — só existe no retorno
+    // da API pra empresa==='tf'; em Rampa os campos vêm ausentes e as duas
+    // divs extras ficam escondidas.
+    const temSubsidio = resumo.subsidioIntercompanyTF != null;
+    el("cmvp-r-subsidio-wrap").classList.toggle("hidden", !temSubsidio);
+    el("cmvp-r-dif-ajustada-wrap").classList.toggle("hidden", !temSubsidio);
+    if(temSubsidio){
+      el("cmvp-r-subsidio").textContent = formatarMoeda(resumo.subsidioIntercompanyTF);
+      const elDifAj = el("cmvp-r-dif-ajustada");
+      elDifAj.textContent = formatarMoeda(resumo.diferencaAjustadaTF);
+      elDifAj.style.color = resumo.diferencaAjustadaTF < -1 ? "var(--red)" : "";
+    }
   }else{
     el("cmvp-resumo-reais").classList.add("hidden");
   }

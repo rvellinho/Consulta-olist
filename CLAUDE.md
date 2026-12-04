@@ -1789,6 +1789,38 @@ preferir só ajustar no nosso app).
   fica pro Rafael decidir o escopo (só os meses já auditados/com import de saldo? todos?) antes
   de rodar em massa.
 
+### Subsídio intercompany Rampa→TF no resumo do CMV Paralelo (2026-12-04)
+
+A Rampa vende pra TF por um preço de transferência de ~35% do custo real (decisão de negócio, não
+documentada em lugar nenhum da Tiny — ex: venda de R$6.000 corresponde a um custo real de
+~R$17.150). Isso faz o "Compras" do CMV Paralelo da TF — que usa o valor REAL da OC/nota — ficar
+sempre subestimado nas compras vindas da Rampa, gerando uma divergência crônica e esperada contra
+o CMV real do DRE (que usa o custo cadastrado no produto, não o preço pago). Pedido do Rafael:
+mostrar, só na TF, o tamanho desse subsídio e uma "diferença ajustada" que já desconta esse efeito
+conhecido, pra aproximar o número residual do que é divergência de verdade.
+
+- **Identificação das compras da Rampa**: `olist_ordens_compra` (espelho de OCs, ver "Fase 1" mais
+  acima) já guarda `contato_id`/`contato_nome` de cada OC — confirmado via SQL que toda OC da TF
+  com fornecedor Rampa tem o mesmo `contato_id` (893104135, "RAMPA COMERCIO E LOGISTICA LTDA"),
+  então um ID fixo basta (`CONTATO_ID_RAMPA_NA_TF`, `api/financeiro.js`) — mesmo padrão de
+  `CNPJ_TF` já usado pro sentido contrário (Rampa vendendo pra TF).
+- **Cálculo** (`montarCmvParalelo`): soma o `custo_total` de toda linha de `estoque_movimentos_mensal`
+  (tipo='compra') cujo `origem_id` é uma OC com esse `contato_id` — isso é o valor PAGO (subsidiado).
+  Subsídio = valor pago × (1/0,35 − 1) ≈ valor pago × 1,857 (`FATOR_SUBSIDIO_INTERCOMPANY_TF`) — o
+  custo real estimado seria valor pago + subsídio. Diferença ajustada = diferença atual (CMV
+  calculado − CMV real) + subsídio — like a diferença atual é negativa por causa das compras
+  baratas, somar o subsídio aproxima o número de zero.
+- **Só aparece pra TF** — os dois campos (`subsidioIntercompanyTF`, `diferencaAjustadaTF`) só
+  entram no retorno da API quando `empresa==='tf'`; em Rampa ficam ausentes (não `null`), e o
+  frontend esconde as duas divs extras do resumo quando não vêm.
+- **É uma aproximação, não uma reconciliação exata** — 35% é "cerca de", então a diferença
+  ajustada não zera necessariamente; ela só aproxima o número do que seria divergência de
+  verdade, descontando o efeito já conhecido e esperado do preço de transferência.
+- **Testado ao vivo** (TF, novembro/2026, via `vercel dev`): compras da Rampa no mês somaram
+  R$6.029,18 (29 linhas) → subsídio R$11.197,05 → diferença caiu de -R$10.591,13 pra apenas
+  R$605,91 (diferença ajustada) — confirma que o subsídio é de fato o principal fator por trás da
+  divergência crônica da TF. Confirmado também que Rampa não mostra os campos extras.
+
 ### CMV em R$ comparável ao CMV do DRE — implementado (2026-11-26)
 
 A v1 do CMV Paralelo (acima) só reconciliava **quantidade** por produto. A segunda metade do
