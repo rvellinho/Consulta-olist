@@ -501,54 +501,12 @@
       <button class="btn-sec" onclick="el('cmvp-arquivo-saldo').click()">📥 Importar saldo (.xls da Tiny)</button>
       <input type="file" id="cmvp-arquivo-saldo" accept=".xls,.xlsx" style="display:none;" onchange="importarSaldoCmvParalelo(this)" />
       <button class="btn-sec" onclick="sincronizarMovimentosCmvParalelo()">🔄 Sincronizar compras + vendas do mês</button>
+      <button class="btn-sec" id="btn-cmvp-ctes" onclick="document.getElementById('modal-ctes-overlay').classList.remove('hidden')">📎 Fretes de CTe<span id="badge-cmvp-ctes" class="hidden" style="margin-left:6px;background:var(--red);color:#fff;border-radius:10px;padding:1px 7px;font-size:11px;font-weight:700;">0</span></button>
+      <button class="btn-sec" onclick="document.getElementById('modal-ajuste-overlay').classList.remove('hidden')">📅 Ajuste manual de data</button>
     </div>
     <div id="cmvp-status" class="hidden" style="border-radius:8px;padding:10px 14px;margin-bottom:12px;font-size:13px;"></div>
     <div id="estado-cmv-paralelo" class="hidden"><div class="state-center"><div class="spinner"></div><p>Carregando...</p></div></div>
     <div id="cmvp-avisos" class="hidden" style="background:var(--redl);color:var(--red);border-radius:8px;padding:10px 14px;margin-bottom:12px;font-size:13px;"></div>
-    <div id="cmvp-ctes-wrap" class="hidden" style="border:1px solid var(--br);border-radius:var(--r);padding:12px 16px;margin-bottom:14px;background:var(--s2);">
-      <p style="font-size:12px;color:var(--mt);margin:0 0 8px;">
-        Fretes de CTe (nota de transportadora separada da OC) do mês — vinculados automaticamente pelo número
-        do pedido citado na nota; quando não acha, informe o número abaixo. Depois de vincular/desvincular,
-        sincronize de novo o mês da COMPRA (se for diferente deste) pra o frete entrar no custo.
-      </p>
-      <table style="width:100%;border-collapse:collapse;font-size:13px;">
-        <thead>
-          <tr style="border-bottom:1px solid var(--br);">
-            <th style="text-align:left;padding:4px 8px;">Fornecedor</th>
-            <th style="text-align:left;padding:4px 8px;">Nota</th>
-            <th style="text-align:left;padding:4px 8px;">Data</th>
-            <th style="text-align:right;padding:4px 8px;">Valor</th>
-            <th style="text-align:left;padding:4px 8px;">Pedido vinculado</th>
-            <th style="padding:4px 8px;"></th>
-          </tr>
-        </thead>
-        <tbody id="tbody-cmvp-ctes"></tbody>
-      </table>
-    </div>
-    <div id="cmvp-ajuste-wrap" style="border:1px solid var(--br);border-radius:var(--r);padding:12px 16px;margin-bottom:14px;background:var(--s2);">
-      <p style="font-size:12px;color:var(--mt);margin:0 0 8px;">
-        Ajuste manual de data — quando a emissão e a previsão de uma OC divergem (ou a data de uma
-        CTe está errada), corrija aqui em vez de editar na Tiny. Pra OC, muda o mês em que a compra
-        entra no CMV Paralelo (prioridade sobre a previsão, que já tem prioridade sobre a emissão —
-        ver aviso abaixo da tabela). Pra CTe, só fica registrado (o custo da CTe já soma inteiro na
-        OC vinculada, não depende do mês dela — não muda nenhum número).
-      </p>
-      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;">
-        <div class="fg-sm" style="width:140px;">
-          <label>Tipo</label>
-          <select id="cmvp-ajuste-tipo">
-            <option value="ordem_compra">Ordem de compra</option>
-            <option value="cte">CTe</option>
-          </select>
-        </div>
-        <div class="fg-sm" style="width:120px;">
-          <label>Número</label>
-          <input type="text" id="cmvp-ajuste-numero" onkeydown="if(event.key==='Enter')buscarAjusteData()" />
-        </div>
-        <button class="btn-sec" onclick="buscarAjusteData()">Buscar</button>
-      </div>
-      <div id="cmvp-ajuste-resultado" class="hidden" style="margin-top:10px;font-size:13px;"></div>
-    </div>
     <div id="cmvp-resumo-reais" class="hidden" style="border:1px solid var(--br);border-radius:var(--r);padding:12px 16px;margin-bottom:14px;background:var(--s2);">
       <p style="font-size:12px;color:var(--mt);margin:0 0 8px;">
         CMV em R$ pela fórmula Estoque Inicial + Compras − Estoque Final, comparado ao CMV real do DRE
@@ -1092,6 +1050,78 @@
     <div class="modal-ftr">
       <button class="btn-sec" onclick="fecharModalSaldoMes()">Cancelar</button>
       <button class="btn-primary" onclick="confirmarImportarSaldoMes()">Confirmar e importar</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: Fretes de CTe (CMV Paralelo) -->
+<div id="modal-ctes-overlay" class="overlay hidden" onclick="if(event.target===this)this.classList.add('hidden')">
+  <div class="modal" style="max-width:720px;">
+    <div class="modal-hdr">
+      <div class="modal-av">📎</div>
+      <div class="modal-hdr-info">
+        <h2>Fretes de CTe</h2>
+        <p class="c-razao">Nota de transportadora separada da OC, do mês selecionado — vinculada automaticamente pelo número
+          do pedido citado na nota; quando não acha, informe o número abaixo. Depois de vincular/desvincular,
+          sincronize de novo o mês da COMPRA (se for diferente deste) pra o frete entrar no custo.</p>
+      </div>
+      <button class="close-btn" onclick="document.getElementById('modal-ctes-overlay').classList.add('hidden')">✕</button>
+    </div>
+    <div class="modal-body">
+      <table style="width:100%;border-collapse:collapse;font-size:13px;">
+        <thead>
+          <tr style="border-bottom:1px solid var(--br);">
+            <th style="text-align:left;padding:4px 8px;">Fornecedor</th>
+            <th style="text-align:left;padding:4px 8px;">Nota</th>
+            <th style="text-align:left;padding:4px 8px;">Data</th>
+            <th style="text-align:right;padding:4px 8px;">Valor</th>
+            <th style="text-align:left;padding:4px 8px;">Pedido vinculado</th>
+            <th style="padding:4px 8px;"></th>
+          </tr>
+        </thead>
+        <tbody id="tbody-cmvp-ctes"><tr><td colspan="6" style="text-align:center;color:var(--mt);padding:10px;">Nenhuma CTe neste mês.</td></tr></tbody>
+      </table>
+    </div>
+    <div class="modal-ftr">
+      <button class="btn-sec" onclick="document.getElementById('modal-ctes-overlay').classList.add('hidden')">Fechar</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: Ajuste manual de data de OC/CTe (CMV Paralelo) -->
+<div id="modal-ajuste-overlay" class="overlay hidden" onclick="if(event.target===this)this.classList.add('hidden')">
+  <div class="modal" style="max-width:520px;">
+    <div class="modal-hdr">
+      <div class="modal-av">📅</div>
+      <div class="modal-hdr-info">
+        <h2>Ajuste manual de data</h2>
+        <p class="c-razao">Quando a emissão e a previsão de uma OC divergem (ou a data de uma
+          CTe está errada), corrija aqui em vez de editar na Tiny. Pra OC, muda o mês em que a compra
+          entra no CMV Paralelo (prioridade sobre a previsão, que já tem prioridade sobre a emissão).
+          Pra CTe, só fica registrado (o custo da CTe já soma inteiro na OC vinculada, não depende do
+          mês dela — não muda nenhum número).</p>
+      </div>
+      <button class="close-btn" onclick="document.getElementById('modal-ajuste-overlay').classList.add('hidden')">✕</button>
+    </div>
+    <div class="modal-body">
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;">
+        <div class="fg-sm" style="width:140px;">
+          <label>Tipo</label>
+          <select id="cmvp-ajuste-tipo">
+            <option value="ordem_compra">Ordem de compra</option>
+            <option value="cte">CTe</option>
+          </select>
+        </div>
+        <div class="fg-sm" style="width:120px;">
+          <label>Número</label>
+          <input type="text" id="cmvp-ajuste-numero" onkeydown="if(event.key==='Enter')buscarAjusteData()" />
+        </div>
+        <button class="btn-sec" onclick="buscarAjusteData()">Buscar</button>
+      </div>
+      <div id="cmvp-ajuste-resultado" class="hidden" style="margin-top:10px;font-size:13px;"></div>
+    </div>
+    <div class="modal-ftr">
+      <button class="btn-sec" onclick="document.getElementById('modal-ajuste-overlay').classList.add('hidden')">Fechar</button>
     </div>
   </div>
 </div>
@@ -2863,17 +2893,33 @@ async function carregarCtesCmvParalelo(){
     const ctes = await r.json();
     renderCtesCmvParalelo(ctes);
   }catch(e){
-    el("cmvp-ctes-wrap").classList.remove("hidden");
     el("tbody-cmvp-ctes").innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--red);padding:10px;">Erro ao carregar fretes: ${e.message}</td></tr>`;
+    atualizarBadgeCtes([]);
+  }
+}
+
+function atualizarBadgeCtes(ctes){
+  const pendentes = Array.isArray(ctes) ? ctes.filter(c => !c.ordem_id).length : 0;
+  const badge = el("badge-cmvp-ctes");
+  const btn = el("btn-cmvp-ctes");
+  if(pendentes > 0){
+    badge.textContent = pendentes;
+    badge.classList.remove("hidden");
+    btn.style.borderColor = "var(--red)";
+    btn.style.color = "var(--red)";
+  }else{
+    badge.classList.add("hidden");
+    btn.style.borderColor = "";
+    btn.style.color = "";
   }
 }
 
 function renderCtesCmvParalelo(ctes){
+  atualizarBadgeCtes(ctes);
   if(!Array.isArray(ctes) || !ctes.length){
-    el("cmvp-ctes-wrap").classList.add("hidden");
+    el("tbody-cmvp-ctes").innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--mt);padding:10px;">Nenhuma CTe neste mês.</td></tr>`;
     return;
   }
-  el("cmvp-ctes-wrap").classList.remove("hidden");
   el("tbody-cmvp-ctes").innerHTML = ctes.map(c => {
     const dataFmt = c.data_emissao ? new Date(c.data_emissao+"T00:00:00").toLocaleDateString("pt-BR") : "—";
     const vinculado = c.ordem_id
@@ -3051,7 +3097,7 @@ function renderCmvParalelo(dados){
     el("cmvp-r-real").textContent = formatarMoeda(resumo.cmvRealReais);
     const elDif = el("cmvp-r-diferenca");
     elDif.textContent = formatarMoeda(resumo.diferencaReais);
-    elDif.style.color = Math.abs(resumo.diferencaReais) < 1 ? "" : "var(--red)";
+    elDif.style.color = resumo.diferencaReais < -1 ? "var(--red)" : "";
   }else{
     el("cmvp-resumo-reais").classList.add("hidden");
   }
@@ -3069,9 +3115,9 @@ function renderCmvParalelo(dados){
   const nenhumFiltroAtivo = !soComDiferenca && !soComDiferencaCmv;
   const pad = "padding:2px 5px;";
   el("tbody-cmv-paralelo").innerHTML = produtos.map(p => {
-    const corDif = p.diferenca==null ? "" : (Math.abs(p.diferenca) < 0.001 ? "" : "color:var(--red);font-weight:600;");
+    const corDif = p.diferenca==null || Math.abs(p.diferenca) < 0.001 ? "" : (p.diferenca < 0 ? "color:var(--red);font-weight:600;" : "font-weight:600;");
     const dCmv = difCmv(p);
-    const corDifCmv = dCmv==null ? "" : (Math.abs(dCmv) < 0.01 ? "" : "color:var(--red);font-weight:600;");
+    const corDifCmv = dCmv==null || Math.abs(dCmv) < 0.01 ? "" : (dCmv < 0 ? "color:var(--red);font-weight:600;" : "font-weight:600;");
     return `<tr style="border-bottom:1px solid var(--br);">
       <td style="${pad}white-space:nowrap;">${p.sku||"—"}</td>
       <td style="${pad}">${p.nome}</td>
@@ -3102,10 +3148,16 @@ function renderCmvParalelo(dados){
   // R$7.535,60 entre "calculado−vendas" e a "Diferença CMV" exibida).
   const totalCmvVendasExibido = produtos.reduce((s,p) => s + (p.cmvVendasReais || 0), 0);
   const totalCmvCalculadoExibido = produtos.reduce((s,p) => s + (p.cmvCalculadoReaisProduto || 0), 0);
-  el("cmvp-total-custo-diferenca").textContent = formatarMoeda(dados.totalCustoDiferenca || 0);
+  const totalCustoDif = dados.totalCustoDiferenca || 0;
+  const totalCmvDif = totalCmvCalculadoExibido - totalCmvVendasExibido;
+  const elTotalCustoDif = el("cmvp-total-custo-diferenca");
+  elTotalCustoDif.textContent = formatarMoeda(totalCustoDif);
+  elTotalCustoDif.style.color = totalCustoDif < -0.01 ? "var(--red)" : "";
   el("cmvp-total-cmv-vendas-reais").textContent = formatarMoeda(totalCmvVendasExibido);
   el("cmvp-total-cmv-calculado-produtos").textContent = formatarMoeda(totalCmvCalculadoExibido);
-  el("cmvp-total-cmv-dif").textContent = formatarMoeda(totalCmvCalculadoExibido - totalCmvVendasExibido);
+  const elTotalCmvDif = el("cmvp-total-cmv-dif");
+  elTotalCmvDif.textContent = formatarMoeda(totalCmvDif);
+  elTotalCmvDif.style.color = totalCmvDif < -0.01 ? "var(--red)" : "";
   el("tabela-cmv-paralelo-wrap").classList.remove("hidden");
 }
 
