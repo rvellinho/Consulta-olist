@@ -419,15 +419,17 @@
       <div class="state-center"><div class="spinner"></div><p id="msg-relatorios">Carregando dados do Olist...</p></div>
     </div>
     <div id="tabela-relatorios-wrap" class="hidden">
-      <div style="border:1px solid var(--br);border-radius:var(--r);overflow:hidden;box-shadow:var(--sh);">
+      <!-- Largura do próprio conteúdo, centralizada (não estica pra tela toda);
+           em tela estreita a rolagem horizontal continua funcionando. -->
+      <div style="border:1px solid var(--br);border-radius:var(--r);overflow:hidden;box-shadow:var(--sh);width:fit-content;max-width:100%;margin:0 auto;">
         <div style="overflow:auto;max-height:calc(100vh - 250px);">
-          <table id="tabela-relatorios" style="width:100%;border-collapse:collapse;min-width:600px;">
+          <table id="tabela-relatorios" style="width:auto;border-collapse:collapse;min-width:600px;">
             <thead id="thead-relatorios" style="position:sticky;top:0;z-index:10;"></thead>
             <tbody id="tbody-relatorios"></tbody>
           </table>
         </div>
       </div>
-      <p style="font-size:11.5px;color:var(--mt);margin-top:8px;">Clique em um valor pra ver as notas que formam ele.</p>
+      <p style="font-size:11.5px;color:var(--mt);margin-top:8px;text-align:center;">Clique em um valor pra ver as notas que formam ele.</p>
     </div>
     </div>
 
@@ -2395,8 +2397,19 @@ const SEGMENTOS_RESPONSAVEL = [
 // Agrupamento de colunas por empresa. Só a Rampa tem carteiras/segmentos; nas
 // outras, carteira = vendedor (sem DE-PARA), e as colunas saem em ordem alfabética
 // num grupo só.
-function segmentosRelatorio() { return empresaAtual === "rampa" ? SEGMENTOS_RESPONSAVEL : []; }
-function rotuloSemSegmento() { return empresaAtual === "rampa" ? "OUTROS (não classificado)" : "VENDEDORES"; }
+// TF: sem DE-PARA (carteira = vendedor), mas com ordem fixa das colunas e nome
+// curto pra quem tem nome longo (pedido do Rafael, 2026-12-11). Quem não está
+// na lista (ex: Fabrique, Sem vendedor) entra no fim, em "OUTROS".
+const SEGMENTOS_RESPONSAVEL_TF = [
+  { nome: "VENDEDORES", membros: ["Mauro Amir Damo", "Ester da Luz Franco", "Timbers", "E-commerce"] },
+];
+const APELIDO_CARTEIRA = { tf: { "Mauro Amir Damo": "Mauro", "Ester da Luz Franco": "Ester" } };
+function rotuloCarteira(nome) { return APELIDO_CARTEIRA[empresaAtual]?.[nome] || nome; }
+// Largura de cada coluna de carteira (e do Total) no "Venda por dia" — medida da
+// Rampa sem esticar (102–133px, 2026-12-11), igual nas duas empresas.
+const LARGURA_COLUNA_CARTEIRA = 135;
+function segmentosRelatorio() { return empresaAtual === "rampa" ? SEGMENTOS_RESPONSAVEL : empresaAtual === "tf" ? SEGMENTOS_RESPONSAVEL_TF : []; }
+function rotuloSemSegmento() { return empresaAtual === "rampa" ? "OUTROS (não classificado)" : "OUTROS"; }
 
 function renderTabelaRelatorios(notasVenda, totalDevolucoes, devolucoesPorVendedor, notasServico, notasRepresentacao, dataInicialIso, dataFinalIso) {
   const dias = [];
@@ -2493,10 +2506,10 @@ function renderTabelaRelatorios(notasVenda, totalDevolucoes, devolucoesPorVended
     <tr>
       <th rowspan="2" style="${thBase}position:sticky;left:0;z-index:11;text-align:left;">Dia</th>
       ${gruposSegmento.map(g => `<th colspan="${g.span}" style="${thSub}">${g.nome}</th>`).join("")}
-      <th rowspan="2" style="${thBase}text-align:right;">Total</th>
+      <th rowspan="2" style="${thBase}text-align:right;width:${LARGURA_COLUNA_CARTEIRA}px;min-width:${LARGURA_COLUNA_CARTEIRA}px;">Total</th>
     </tr>
     <tr>
-      ${colunas.map(c => `<th style="${thBase}text-align:right;">${c.nome}</th>`).join("")}
+      ${colunas.map(c => `<th style="${thBase}text-align:right;width:${LARGURA_COLUNA_CARTEIRA}px;min-width:${LARGURA_COLUNA_CARTEIRA}px;">${escAttr(rotuloCarteira(c.nome))}</th>`).join("")}
     </tr>`;
 
   // Cada valor diferente de zero abre um popup com as notas que formam ele.
@@ -2507,7 +2520,7 @@ function renderTabelaRelatorios(notasVenda, totalDevolucoes, devolucoesPorVended
     const totalLinha = [...responsaveisAtivos].reduce((s, v) => s + matriz[d][v], 0);
     return `<tr style="border-bottom:1px solid var(--br);">
       <td style="padding:10px 12px;font-size:13px;${tdSticky}">${d}</td>
-      ${colunas.map(c => { const v = valorColuna(c, matriz[d]); return `<td style="padding:10px 12px;font-size:13px;text-align:right;"${clic(v, { titulo: `Vendas de ${c.nome} — ${d}`, tipos: TIPOS_VENDA_DIA, dia: d, responsavel: c.nome })}>${fmtCel(v)}</td>`; }).join("")}
+      ${colunas.map(c => { const v = valorColuna(c, matriz[d]); return `<td style="padding:10px 12px;font-size:13px;text-align:right;"${clic(v, { titulo: `Vendas de ${rotuloCarteira(c.nome)} — ${d}`, tipos: TIPOS_VENDA_DIA, dia: d, responsavel: c.nome })}>${fmtCel(v)}</td>`; }).join("")}
       <td style="padding:10px 12px;font-size:13px;text-align:right;font-weight:600;"${clic(totalLinha, { titulo: `Vendas do dia ${d}`, tipos: TIPOS_VENDA_DIA, dia: d })}>${fmtCel(totalLinha)}</td>
     </tr>`;
   }).join("");
@@ -2517,7 +2530,7 @@ function renderTabelaRelatorios(notasVenda, totalDevolucoes, devolucoesPorVended
   const linhaResumo = (rotulo, porResponsavel, totalGeral, corRotulo, borda, tipos) => `
     <tr${borda ? ' style="border-top:2px solid var(--br);"' : ""}>
       <td style="${fechBase}position:sticky;left:0;${corRotulo ? `color:${corRotulo};` : ""}">${rotulo}</td>
-      ${colunas.map(c => { const v = valorColuna(c, porResponsavel); return `<td style="${fechBase}text-align:right;${corRotulo ? `color:${corRotulo};` : ""}"${tipos ? clic(v, { titulo: `${rotulo} — ${c.nome}`, tipos, responsavel: c.nome }) : ""}>${fmtCel(v)}</td>`; }).join("")}
+      ${colunas.map(c => { const v = valorColuna(c, porResponsavel); return `<td style="${fechBase}text-align:right;${corRotulo ? `color:${corRotulo};` : ""}"${tipos ? clic(v, { titulo: `${rotulo} — ${rotuloCarteira(c.nome)}`, tipos, responsavel: c.nome }) : ""}>${fmtCel(v)}</td>`; }).join("")}
       <td style="${fechBase}text-align:right;${corRotulo ? `color:${corRotulo};` : ""}"${tipos ? clic(totalGeral, { titulo: `${rotulo} — todos`, tipos }) : ""}>${formatarMoeda(totalGeral)}</td>
     </tr>`;
 
@@ -2631,7 +2644,7 @@ function htmlTabelaVendas(linhas, opcoes = {}) {
       <td>${escAttr(nf)}${marcaVendedorNaNota}</td>
       <td style="white-space:nowrap;">${fmtData(l.data)}${marca(l.alterado_data, "Data", l)}</td>
       <td><span class="tv-tipo tv-tipo-${l.tipo}">${ROTULO_TIPO_VENDA[l.tipo] || l.tipo}</span></td>
-      ${opcoes.mostrarCarteira ? `<td>${escAttr(carteiraDaLinha(l))}${marca(l.alterado_vendedor, "Vendedor", l)}</td>` : ""}
+      ${opcoes.mostrarCarteira ? `<td>${escAttr(rotuloCarteira(carteiraDaLinha(l)))}${marca(l.alterado_vendedor, "Vendedor", l)}</td>` : ""}
       <td>${escAttr(l.cliente_codigo || "—")}</td>
       <td>${escAttr(l.cliente_razao_social || "—")}${l.cliente_fantasia ? `<div class="tv-fantasia">${escAttr(l.cliente_fantasia)}</div>` : ""}</td>
       <td class="num"${v < 0 ? ' style="color:var(--red);"' : ""}>${formatarMoeda(v)}</td>
@@ -2740,7 +2753,7 @@ function periodoRV() {
 function atualizarSelectVendedorRV() {
   const sel = el("rv-vendedor");
   const atual = sel.value;
-  sel.innerHTML = `<option value="">Todas</option>` + ordemCarteiras(rvLinhas.map(carteiraDaLinha)).map(c => `<option value="${escAttr(c)}">${escAttr(c)}</option>`).join("");
+  sel.innerHTML = `<option value="">Todas</option>` + ordemCarteiras(rvLinhas.map(carteiraDaLinha)).map(c => `<option value="${escAttr(c)}">${escAttr(rotuloCarteira(c))}</option>`).join("");
   sel.value = [...sel.options].some(o => o.value === atual) ? atual : "";
 }
 async function buscarVendasPorVendedor() {
@@ -2785,7 +2798,7 @@ function renderVendasPorVendedor() {
   html += lista.map(g => {
     return `<div class="rv-grupo">
       <div class="rv-grupo-hdr">
-        <div><strong>${escAttr(g.nome)}</strong> <span class="c-cnpj">${escAttr(segmentoDe(g.nome))}</span>
+        <div><strong>${escAttr(rotuloCarteira(g.nome))}</strong> <span class="c-cnpj">${escAttr(segmentoDe(g.nome))}</span>
           <span style="font-size:12px;color:var(--mt);margin-left:6px;">${g.linhas.length} ${g.linhas.length === 1 ? "nota" : "notas"}</span></div>
         <div class="rv-grupo-tot">${formatarMoeda(g.total)}</div>
       </div>

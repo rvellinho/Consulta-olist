@@ -3074,7 +3074,14 @@ Pedido do Rafael: os mesmos relatórios de venda da Rampa pra TF, com o menu Rel
   Rampa: `buscarMapeamentoResponsavel(empresa)` devolve vazio pra qualquer outra empresa, então
   `resolverResponsavel` cai no próprio vendedor. Na tela, `segmentosRelatorio()` só devolve os
   segmentos (CORPORATIVO/CONCRETO/OUTROS) na Rampa; na TF as colunas do Venda x Dia são os
-  vendedores em ordem alfabética, num grupo "VENDEDORES".
+  vendedores, numa ordem fixa pedida pelo Rafael (`SEGMENTOS_RESPONSAVEL_TF`: Mauro, Ester,
+  Timbers, E-commerce — quem não está na lista vai no fim, em "OUTROS"), com nome curto pra quem
+  tem nome longo (`APELIDO_CARTEIRA` / `rotuloCarteira`: "Mauro", "Ester") em cabeçalho, popup,
+  filtro e relatório por carteira. O apelido é só de exibição — a chave continua o nome completo.
+- **Largura das colunas**: no Venda x Dia, toda coluna de carteira (e o Total) tem largura fixa
+  de `LARGURA_COLUNA_CARTEIRA` (135px — medido na Rampa sem esticar, 102–133px) nas duas
+  empresas, e a tabela tem a largura do próprio conteúdo, centralizada (antes esticava pra tela
+  toda e a TF, com menos colunas, ficava larga demais).
 - **`alteracoes_relatorio` ganhou a coluna `empresa`** (migration 2026-12-11, default `'rampa'` —
   as 7 alterações existentes ficaram na Rampa) e a chave única passou de `(tipo_nota, numero_nota)`
   pra `(empresa, tipo_nota, numero_nota)`. **Bug latente que isso fecha**: `buscarAlteracoes` não
