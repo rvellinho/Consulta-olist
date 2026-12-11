@@ -3028,7 +3028,8 @@ Três pedidos do Rafael, entregues juntos:
   `normalizarVendedor` (`api/alteracoes.js`) passou a manter como veio todo nome com maiúsculas e
   minúsculas misturadas — só ajusta nome digitado todo em MAIÚSCULO/minúsculo. Antes, "Loja (Rampa)"
   virava "Loja (rampa)" e quebrava o DE-PARA de responsável.
-- **Visão "Vendas por vendedor"** na aba Relatórios (botão ao lado de "Venda por dia"): período mês
+- **Visão "Vendas por vendedor"** na aba Relatórios (item próprio no menu Relatórios, logo abaixo
+  de "Relatório Venda x Dia" — `acaoRelatorioVendedorMenu`/`mudarVisaoRelatorio`): período mês
   fechado ou personalizado, filtro de vendedor opcional; sem filtro, agrupa por vendedor (nome +
   carteira + nº de notas + total, ordenado pelo total) com a lista de notas de cada um. Lê o mesmo
   `acao=cache` da visão por dia (nada novo bate na Olist). Devolução entra NEGATIVA na lista e no

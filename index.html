@@ -137,9 +137,6 @@
     #modal-titulos-overlay td:nth-child(3) { max-width: 200px; }
 
     /* RELATÓRIO DE VENDAS — visões, tabela de notas e popup */
-    .rel-views { display: inline-flex; gap: 4px; background: var(--s2); border: 1px solid var(--br); border-radius: 9px; padding: 3px; margin-bottom: 14px; }
-    .rel-view-btn { border: 0; background: transparent; border-radius: 7px; padding: 7px 14px; font-size: 13px; font-weight: 600; color: var(--mt); cursor: pointer; font-family: inherit; }
-    .rel-view-btn.ativo { background: #fff; color: var(--ac); box-shadow: 0 1px 3px rgba(0,0,0,.08); }
     .rel-clicavel { cursor: pointer; }
     .rel-clicavel:hover { text-decoration: underline dotted; color: var(--ac); background: var(--acl); }
     #modal-vendas-overlay .modal { max-width: min(1100px, 95vw); }
@@ -244,6 +241,7 @@
           </div>
         </div>
         <button class="drop-item" type="button" onclick="acaoRelatorioVendaDiaMenu()">📈 Relatório Venda x Dia</button>
+        <button class="drop-item" type="button" onclick="acaoRelatorioVendedorMenu()">👤 Relatório Vendas por Vendedor</button>
       </div>
     </div>
     <div class="nav-tab-drop hidden" id="tab-financeiro">
@@ -403,10 +401,6 @@
 
   <!-- ABA RELATÓRIOS -->
   <div id="aba-relatorios" class="hidden">
-    <div class="rel-views">
-      <button type="button" id="rel-btn-view-dia" class="rel-view-btn ativo" onclick="mudarVisaoRelatorio('dia')">Venda por dia</button>
-      <button type="button" id="rel-btn-view-vendedor" class="rel-view-btn" onclick="mudarVisaoRelatorio('vendedor')">Vendas por vendedor</button>
-    </div>
     <div id="rel-view-dia">
     <div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:12px;align-items:flex-end;">
       <div class="fg-sm" style="width:90px;">
@@ -436,6 +430,7 @@
     </div>
 
     <div id="rel-view-vendedor" class="hidden">
+      <h3 style="font-size:15px;margin:0 0 12px;">Vendas por vendedor</h3>
       <div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:12px;align-items:flex-end;">
         <div class="fg-sm" style="width:160px;">
           <label>Período</label>
@@ -1380,7 +1375,9 @@ function mudarAba(aba){
   el("tab-financeiro").classList.toggle("active",aba==="financeiro-dre"||aba==="cmv-paralelo"||aba==="impostos"||aba==="analise-vendedor");
   el("tela-app").classList.toggle("app-wide",aba==="relatorios");
   if(aba==="usuarios")carregarUsuarios();
-  if(aba==="relatorios"){ inicializarFiltrosRelatorio(); buscarRelatorioDoCache(); }
+  // Só recarrega a "Venda por dia" quando é ela que está aberta — a visão por
+  // vendedor faz a própria busca (mudarVisaoRelatorio).
+  if(aba==="relatorios"){ inicializarFiltrosRelatorio(); if(!el("rel-view-dia").classList.contains("hidden")) buscarRelatorioDoCache(); }
   if(aba==="estoque")carregarInfoCatalogoEstoque();
   if(aba==="financeiro-dre"){ inicializarFiltrosFinanceiro(); carregarDRE(); }
   if(aba==="cmv-paralelo"){ inicializarFiltrosCmvParalelo(); carregarCmvParalelo(); }
@@ -1449,6 +1446,12 @@ function acaoContatosPropostasMenu(){
 }
 function acaoRelatorioVendaDiaMenu(){
   fecharTodosDropdowns();
+  mudarVisaoRelatorio("dia");
+  mudarAba("relatorios");
+}
+function acaoRelatorioVendedorMenu(){
+  fecharTodosDropdowns();
+  mudarVisaoRelatorio("vendedor");
   mudarAba("relatorios");
 }
 function abrirModalContatosPropostas(){
@@ -2643,8 +2646,6 @@ let rvLinhas = [], rvIniciado = false, rvSeqBusca = 0;
 function mudarVisaoRelatorio(visao) {
   el("rel-view-dia").classList.toggle("hidden", visao !== "dia");
   el("rel-view-vendedor").classList.toggle("hidden", visao !== "vendedor");
-  el("rel-btn-view-dia").classList.toggle("ativo", visao === "dia");
-  el("rel-btn-view-vendedor").classList.toggle("ativo", visao === "vendedor");
   if (visao === "vendedor") inicializarVendasPorVendedor();
 }
 function ajustarModoPeriodoRV() {
