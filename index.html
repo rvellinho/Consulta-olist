@@ -136,6 +136,29 @@
     #modal-titulos-overlay th, #modal-titulos-overlay td { font-size: 11.5px; padding: 7px 9px; }
     #modal-titulos-overlay td:nth-child(3) { max-width: 200px; }
 
+    /* RELATÓRIO DE VENDAS — visões, tabela de notas e popup */
+    .rel-views { display: inline-flex; gap: 4px; background: var(--s2); border: 1px solid var(--br); border-radius: 9px; padding: 3px; margin-bottom: 14px; }
+    .rel-view-btn { border: 0; background: transparent; border-radius: 7px; padding: 7px 14px; font-size: 13px; font-weight: 600; color: var(--mt); cursor: pointer; font-family: inherit; }
+    .rel-view-btn.ativo { background: #fff; color: var(--ac); box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+    .rel-clicavel { cursor: pointer; }
+    .rel-clicavel:hover { text-decoration: underline dotted; color: var(--ac); background: var(--acl); }
+    #modal-vendas-overlay .modal { max-width: min(1100px, 95vw); }
+    .tv-tab { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    .tv-tab th { text-align: left; padding: 8px 10px; font-size: 10.5px; font-weight: 700; text-transform: uppercase; color: var(--mt); background: var(--s2); border-bottom: 1px solid var(--br); white-space: nowrap; position: sticky; top: 0; }
+    .tv-tab td { padding: 7px 10px; border-bottom: 1px solid var(--br); vertical-align: top; }
+    .tv-tab td.num, .tv-tab th.num { text-align: right; white-space: nowrap; }
+    .tv-tab tfoot td { font-weight: 700; background: var(--s2); }
+    .tv-fantasia { font-size: 11px; color: var(--mt); }
+    .tv-tipo { font-size: 10.5px; font-weight: 600; border-radius: 4px; padding: 2px 6px; white-space: nowrap; background: var(--s2); border: 1px solid var(--br); color: var(--tx2); }
+    .tv-tipo-representacao { background: #eef2ff; border-color: #c7d2fe; color: #3730a3; }
+    .tv-tipo-devolucao { background: var(--redl); border-color: #f8b4b4; color: var(--red); }
+    .tv-tipo-servico { background: var(--gl); border-color: #a7f3d0; color: var(--g); }
+    .tv-alt { display: inline-block; margin-left: 4px; font-size: 10px; font-weight: 700; color: var(--am); background: var(--aml); border: 1px solid #f6d860; border-radius: 4px; padding: 0 4px; cursor: help; }
+    .rv-grupo { border: 1px solid var(--br); border-radius: var(--r); margin-bottom: 16px; overflow: hidden; box-shadow: var(--sh); }
+    .rv-grupo-hdr { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 14px; background: var(--s2); border-bottom: 1px solid var(--br); flex-wrap: wrap; }
+    .rv-grupo-hdr strong { font-size: 14px; }
+    .rv-grupo-tot { font-size: 14px; font-weight: 700; color: var(--ac); }
+
     /* USUÁRIOS */
     .usr-card { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; border-bottom: 1px solid var(--br); transition: background .12s; }
     .usr-card:last-child { border-bottom: none; }
@@ -380,6 +403,11 @@
 
   <!-- ABA RELATÓRIOS -->
   <div id="aba-relatorios" class="hidden">
+    <div class="rel-views">
+      <button type="button" id="rel-btn-view-dia" class="rel-view-btn ativo" onclick="mudarVisaoRelatorio('dia')">Venda por dia</button>
+      <button type="button" id="rel-btn-view-vendedor" class="rel-view-btn" onclick="mudarVisaoRelatorio('vendedor')">Vendas por vendedor</button>
+    </div>
+    <div id="rel-view-dia">
     <div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:12px;align-items:flex-end;">
       <div class="fg-sm" style="width:90px;">
         <label>Ano</label>
@@ -403,8 +431,46 @@
           </table>
         </div>
       </div>
+      <p style="font-size:11.5px;color:var(--mt);margin-top:8px;">Clique em um valor pra ver as notas que formam ele.</p>
+    </div>
+    </div>
+
+    <div id="rel-view-vendedor" class="hidden">
+      <div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:12px;align-items:flex-end;">
+        <div class="fg-sm" style="width:160px;">
+          <label>Período</label>
+          <select id="rv-modo" onchange="ajustarModoPeriodoRV();buscarVendasPorVendedor()">
+            <option value="mes">Mês fechado</option>
+            <option value="personalizado">Personalizado</option>
+          </select>
+        </div>
+        <div class="fg-sm rv-mes" style="width:90px;"><label>Ano</label><input type="number" id="rv-ano" onchange="buscarVendasPorVendedor()" /></div>
+        <div class="fg-sm rv-mes" style="width:150px;"><label>Mês</label><select id="rv-mes" onchange="buscarVendasPorVendedor()"></select></div>
+        <div class="fg-sm rv-pers hidden" style="width:160px;"><label>De</label><input type="date" id="rv-de" onchange="buscarVendasPorVendedor()" /></div>
+        <div class="fg-sm rv-pers hidden" style="width:160px;"><label>Até</label><input type="date" id="rv-ate" onchange="buscarVendasPorVendedor()" /></div>
+        <div class="fg-sm" style="min-width:220px;">
+          <label>Vendedor</label>
+          <select id="rv-vendedor" onchange="renderVendasPorVendedor()"><option value="">Todos</option></select>
+        </div>
+      </div>
+      <div id="rv-resultado"></div>
     </div>
   </div>
+
+<!-- POPUP: notas que formam um valor do relatório de vendas -->
+<div id="modal-vendas-overlay" class="overlay hidden" onclick="if(event.target===this)this.classList.add('hidden')">
+  <div class="modal">
+    <div class="modal-hdr">
+      <div class="modal-av">🧾</div>
+      <div class="modal-hdr-info">
+        <h2 id="mv-titulo">Notas</h2>
+        <p class="c-razao" id="mv-subtitulo"></p>
+      </div>
+      <button class="close-btn" onclick="document.getElementById('modal-vendas-overlay').classList.add('hidden')">✕</button>
+    </div>
+    <div class="modal-body" id="mv-corpo"></div>
+  </div>
+</div>
 
   <!-- ABA USUÁRIOS -->
   <div id="aba-usuarios" class="hidden">
@@ -791,7 +857,7 @@
           </select>
         </div>
         <div class="fg-sm"><label>Número da nota</label><input type="text" id="alt-numero" placeholder="ex: 012662" /></div>
-        <div class="fg-sm"><label>Vendedor correto</label><input type="text" id="alt-vendedor" placeholder="deixe em branco pra não alterar" /></div>
+        <div class="fg-sm"><label>Vendedor correto</label><select id="alt-vendedor"><option value="">— não alterar —</option></select></div>
         <div class="fg-sm"><label>Data de emissão correta</label><input type="date" id="alt-data" /></div>
         <div class="fg-sm modal-row-full" style="grid-column:1 / -1;"><label>Observação (opcional)</label><input type="text" id="alt-obs" placeholder="ex: confirmado com o financeiro" /></div>
       </div>
@@ -1581,6 +1647,8 @@ function fecharModalAlt(e){ if(e.target===el("modal-alt-overlay")) el("modal-alt
 async function abrirModalAlteracoes(){
   limparFormAlt();
   el("modal-alt-overlay").classList.remove("hidden");
+  try { await carregarListaVendedores(true); } catch(e) { /* mostra a lista vazia + o que já estiver salvo */ }
+  preencherSelectVendedores(el("alt-vendedor"), "", "— não alterar —");
   await carregarAlteracoes();
 }
 
@@ -1635,7 +1703,7 @@ function abrirEdicaoAlt(id){
   el("alt-tipo").disabled = true;
   el("alt-numero").value = a.numero_nota;
   el("alt-numero").disabled = true;
-  el("alt-vendedor").value = a.vendedor || "";
+  preencherSelectVendedores(el("alt-vendedor"), a.vendedor || "", "— não alterar —");
   el("alt-data").value = a.data_emissao || "";
   el("alt-obs").value = a.observacao || "";
   el("alt-msg").classList.add("hidden");
@@ -2085,6 +2153,8 @@ async function buscarRelatorioDoCache() {
 
     const porTipo = { produto: [], aguia: [], servico: [], devolucao: [], representacao: [] };
     (d.linhas || []).forEach(l => (porTipo[l.tipo] || []).push(l));
+    relLinhasDia = d.linhas || [];
+    relPeriodoRotulo = `${MESES_NOME[mes - 1]}/${ano}`;
 
     // Agrupa por RESPONSÁVEL (não pelo nome do vendedor) — é o que aparece
     // nas colunas do relatório.
@@ -2184,7 +2254,7 @@ async function atualizarDadosOlist() {
       await new Promise(r => setTimeout(r, 600));
       const r = await fetch(`/api/relatorios?acao=venda-detalhe&id=${nota.id}`);
       const d = await r.json();
-      if (!d.excluir) notasVenda.push(nota);
+      if (!d.excluir) notasVenda.push({ ...nota, numeroPedido: d.numeroPedido ?? null });
     }
 
     // 2. Notas de entrada / devolução
@@ -2241,7 +2311,7 @@ async function atualizarDadosOlist() {
       await new Promise(r => setTimeout(r, 600));
       const r = await fetch(`/api/relatorios?acao=representacao-detalhe&id=${pedido.id}`);
       const d = await r.json();
-      if (!d.temNotaFiscal) notasRepresentacao.push({ ...pedido, clienteCnpj: d.clienteCnpj, clienteRazaoSocial: d.clienteRazaoSocial });
+      if (!d.temNotaFiscal) notasRepresentacao.push({ ...pedido, numeroPedido: pedido.numero, clienteCnpj: d.clienteCnpj, clienteRazaoSocial: d.clienteRazaoSocial });
     }
 
     // 5. Pedidos "aguia" (faturados por outro CNPJ)
@@ -2258,7 +2328,7 @@ async function atualizarDadosOlist() {
       await new Promise(r => setTimeout(r, 600));
       const r = await fetch(`/api/relatorios?acao=aguia-detalhe&id=${pedido.id}`);
       const d = await r.json();
-      if (!d.temNotaFiscal) notasAguia.push({ ...pedido, clienteCnpj: d.clienteCnpj, clienteRazaoSocial: d.clienteRazaoSocial });
+      if (!d.temNotaFiscal) notasAguia.push({ ...pedido, numeroPedido: pedido.numero, clienteCnpj: d.clienteCnpj, clienteRazaoSocial: d.clienteRazaoSocial });
     }
 
     // 6. Código do cliente pra cada nota coletada
@@ -2408,21 +2478,26 @@ function renderTabelaRelatorios(notasVenda, totalDevolucoes, devolucoesPorVended
       ${colunas.map(c => `<th style="${thBase}text-align:right;">${c.nome}</th>`).join("")}
     </tr>`;
 
+  // Cada valor diferente de zero abre um popup com as notas que formam ele.
+  relFiltrosPopup = [];
+  const TIPOS_VENDA_DIA = ["produto", "aguia"];
+  const clic = (valor, filtro) => valor ? attrPopupVendas(filtro) : "";
   let linhas = diasUteis.map(d => {
     const totalLinha = [...responsaveisAtivos].reduce((s, v) => s + matriz[d][v], 0);
     return `<tr style="border-bottom:1px solid var(--br);">
       <td style="padding:10px 12px;font-size:13px;${tdSticky}">${d}</td>
-      ${colunas.map(c => `<td style="padding:10px 12px;font-size:13px;text-align:right;">${fmtCel(valorColuna(c, matriz[d]))}</td>`).join("")}
-      <td style="padding:10px 12px;font-size:13px;text-align:right;font-weight:600;">${fmtCel(totalLinha)}</td>
+      ${colunas.map(c => { const v = valorColuna(c, matriz[d]); return `<td style="padding:10px 12px;font-size:13px;text-align:right;"${clic(v, { titulo: `Vendas de ${c.nome} — ${d}`, tipos: TIPOS_VENDA_DIA, dia: d, responsavel: c.nome })}>${fmtCel(v)}</td>`; }).join("")}
+      <td style="padding:10px 12px;font-size:13px;text-align:right;font-weight:600;"${clic(totalLinha, { titulo: `Vendas do dia ${d}`, tipos: TIPOS_VENDA_DIA, dia: d })}>${fmtCel(totalLinha)}</td>
     </tr>`;
   }).join("");
 
   const fechBase = "padding:10px 12px;font-size:13px;font-weight:700;background:var(--s2);";
-  const linhaResumo = (rotulo, porResponsavel, totalGeral, corRotulo, borda) => `
+  // tipos: quais tipos de nota formam essa linha (null = linha não clicável).
+  const linhaResumo = (rotulo, porResponsavel, totalGeral, corRotulo, borda, tipos) => `
     <tr${borda ? ' style="border-top:2px solid var(--br);"' : ""}>
       <td style="${fechBase}position:sticky;left:0;${corRotulo ? `color:${corRotulo};` : ""}">${rotulo}</td>
-      ${colunas.map(c => `<td style="${fechBase}text-align:right;${corRotulo ? `color:${corRotulo};` : ""}">${fmtCel(valorColuna(c, porResponsavel))}</td>`).join("")}
-      <td style="${fechBase}text-align:right;${corRotulo ? `color:${corRotulo};` : ""}">${formatarMoeda(totalGeral)}</td>
+      ${colunas.map(c => { const v = valorColuna(c, porResponsavel); return `<td style="${fechBase}text-align:right;${corRotulo ? `color:${corRotulo};` : ""}"${tipos ? clic(v, { titulo: `${rotulo} — ${c.nome}`, tipos, responsavel: c.nome }) : ""}>${fmtCel(v)}</td>`; }).join("")}
+      <td style="${fechBase}text-align:right;${corRotulo ? `color:${corRotulo};` : ""}"${tipos ? clic(totalGeral, { titulo: `${rotulo} — todos`, tipos }) : ""}>${formatarMoeda(totalGeral)}</td>
     </tr>`;
 
   const linhaResumoContagem = (rotulo, porResponsavel, totalGeral, borda) => `
@@ -2462,16 +2537,202 @@ function renderTabelaRelatorios(notasVenda, totalDevolucoes, devolucoesPorVended
   const totalGeralGeral = (totalBrutoGeral - totalDevolucoes) + totalServicoGeral + totalRepresentacaoGeral;
   const ticketMedioGeral = totalNotasGeral ? totalGeralGeral / totalNotasGeral : 0;
 
-  linhas += linhaResumo("Total Bruto", totalBrutoPorVendedor, totalBrutoGeral, null, true);
-  linhas += linhaResumo("Devoluções", devolucoesPorVendedor, totalDevolucoes, "var(--red)", false);
-  linhas += linhaResumo("Notas de Produto", liquidoPorResponsavel, totalBrutoGeral - totalDevolucoes, "var(--ac)", false);
-  linhas += linhaResumo("Notas de Serviço", servicoPorVendedor, totalServicoGeral, null, false);
-  linhas += linhaResumo("Representação", representacaoPorVendedor, totalRepresentacaoGeral, null, false);
-  linhas += linhaResumo("Total Geral", totalGeralPorResponsavel, totalGeralGeral, "var(--ac)", true);
+  linhas += linhaResumo("Total Bruto", totalBrutoPorVendedor, totalBrutoGeral, null, true, ["produto", "aguia"]);
+  linhas += linhaResumo("Devoluções", devolucoesPorVendedor, totalDevolucoes, "var(--red)", false, ["devolucao"]);
+  linhas += linhaResumo("Notas de Produto", liquidoPorResponsavel, totalBrutoGeral - totalDevolucoes, "var(--ac)", false, ["produto", "aguia", "devolucao"]);
+  linhas += linhaResumo("Notas de Serviço", servicoPorVendedor, totalServicoGeral, null, false, ["servico"]);
+  linhas += linhaResumo("Representação", representacaoPorVendedor, totalRepresentacaoGeral, null, false, ["representacao"]);
+  linhas += linhaResumo("Total Geral", totalGeralPorResponsavel, totalGeralGeral, "var(--ac)", true, ["produto", "aguia", "devolucao", "servico", "representacao"]);
   linhas += linhaResumoContagem("Total de NF/Tickets", totalNotasPorResponsavel, totalNotasGeral, false);
   linhas += linhaResumo("Ticket Médio", ticketMedioPorResponsavel, ticketMedioGeral, null, false);
 
   el("tbody-relatorios").innerHTML = linhas;
+}
+
+// ── RELATÓRIO DE VENDAS: lista de vendedores, tabela de notas e popups ────
+// Lista suspensa de vendedores (tela de Alterações e filtro do relatório por
+// vendedor) — cadastro de vendedores da Olist + nomes que já apareceram em notas.
+let listaVendedoresCache = null;
+async function carregarListaVendedores(forcar) {
+  if (listaVendedoresCache && !forcar) return listaVendedoresCache;
+  const r = await fetch("/api/alteracoes?acao=vendedores&empresa=rampa");
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.erro || "Erro ao carregar vendedores");
+  listaVendedoresCache = { cadastro: d.cadastro || [], outros: d.outros || [] };
+  return listaVendedoresCache;
+}
+
+// extras: nomes a incluir além da lista (ex: vendedor de uma alteração antiga
+// que não está mais no cadastro) — nunca some uma opção que está em uso.
+function preencherSelectVendedores(sel, valorAtual, rotuloVazio, extras) {
+  const d = listaVendedoresCache || { cadastro: [], outros: [] };
+  const conhecidos = new Set([...d.cadastro, ...d.outros].map(n => n.toLowerCase()));
+  const adicionais = [...new Set([valorAtual, ...(extras || [])].filter(n => n && !conhecidos.has(n.toLowerCase())))].sort((a, b) => a.localeCompare(b, "pt-BR"));
+  const opt = n => `<option value="${escAttr(n)}">${escAttr(n)}</option>`;
+  let html = `<option value="">${escAttr(rotuloVazio)}</option>`;
+  if (d.cadastro.length) html += `<optgroup label="Cadastro de vendedores (Olist)">${d.cadastro.map(opt).join("")}</optgroup>`;
+  if (d.outros.length || adicionais.length) html += `<optgroup label="Outros nomes que aparecem em notas">${[...d.outros, ...adicionais].map(opt).join("")}</optgroup>`;
+  sel.innerHTML = html;
+  const alvo = [...sel.options].find(o => o.value && o.value.toLowerCase() === String(valorAtual || "").toLowerCase());
+  sel.value = alvo ? alvo.value : "";
+}
+
+const ROTULO_TIPO_VENDA = { produto: "Venda interna", aguia: "Águia (outro CNPJ)", representacao: "Representação", servico: "Serviço", devolucao: "Devolução" };
+const TIPOS_PEDIDO_SEM_NF = ["representacao", "aguia"];
+function valorAssinadoVenda(l) { const v = parseFloat(l.valor) || 0; return l.tipo === "devolucao" ? -v : v; }
+
+// Tabela padrão de notas (popups e relatório por vendedor). Devolução entra
+// negativa, pra o total bater com o valor líquido mostrado no relatório.
+function htmlTabelaVendas(linhas, opcoes = {}) {
+  if (!linhas.length) return '<div class="state-center">Nenhuma nota nesse recorte.</div>';
+  const ord = [...linhas].sort((a, b) => String(a.data || "").localeCompare(String(b.data || "")) || String(a.numero_nota).localeCompare(String(b.numero_nota)));
+  const marca = (ligado, oque, l) => ligado
+    ? `<span class="tv-alt" title="${escAttr(`${oque} corrigido manualmente na tela de Alterações${l.alteracao_obs ? " — " + l.alteracao_obs : ""}`)}">✎</span>` : "";
+  let total = 0;
+  const corpo = ord.map(l => {
+    const v = valorAssinadoVenda(l); total += v;
+    const semNf = TIPOS_PEDIDO_SEM_NF.includes(l.tipo);
+    const pedido = l.numero_pedido || (semNf ? l.numero_nota : "") || "—";
+    const nf = semNf ? "—" : (l.numero_nota || "—");
+    const marcaVendedorNaNota = !opcoes.mostrarVendedor ? marca(l.alterado_vendedor, "Vendedor", l) : "";
+    return `<tr>
+      <td>${escAttr(pedido)}</td>
+      <td>${escAttr(nf)}${marcaVendedorNaNota}</td>
+      <td style="white-space:nowrap;">${fmtData(l.data)}${marca(l.alterado_data, "Data", l)}</td>
+      <td><span class="tv-tipo tv-tipo-${l.tipo}">${ROTULO_TIPO_VENDA[l.tipo] || l.tipo}</span></td>
+      ${opcoes.mostrarVendedor ? `<td>${escAttr(l.vendedor || "Sem vendedor")}${marca(l.alterado_vendedor, "Vendedor", l)}</td>` : ""}
+      <td>${escAttr(l.cliente_codigo || "—")}</td>
+      <td>${escAttr(l.cliente_razao_social || "—")}${l.cliente_fantasia ? `<div class="tv-fantasia">${escAttr(l.cliente_fantasia)}</div>` : ""}</td>
+      <td class="num"${v < 0 ? ' style="color:var(--red);"' : ""}>${formatarMoeda(v)}</td>
+    </tr>`;
+  }).join("");
+  const colunas = 7 + (opcoes.mostrarVendedor ? 1 : 0);
+  const temAlteracao = ord.some(l => l.alterado_vendedor || l.alterado_data);
+  return `<div class="table-wrap" style="overflow:auto;${opcoes.alturaMax ? `max-height:${opcoes.alturaMax};` : ""}">
+    <table class="tv-tab">
+      <thead><tr><th>Pedido</th><th>Nota</th><th>Emissão / Faturamento</th><th>Tipo</th>${opcoes.mostrarVendedor ? "<th>Vendedor</th>" : ""}<th>Cód. cliente</th><th>Cliente (razão social / fantasia)</th><th class="num">Valor</th></tr></thead>
+      <tbody>${corpo}</tbody>
+      <tfoot><tr><td colspan="${colunas - 1}">${ord.length} ${ord.length === 1 ? "nota" : "notas"}</td><td class="num">${formatarMoeda(total)}</td></tr></tfoot>
+    </table>
+  </div>${temAlteracao ? '<p style="font-size:11px;color:var(--mt);margin-top:6px;"><span class="tv-alt">✎</span> dado corrigido manualmente na tela de Alterações (passe o mouse pra ver o detalhe)</p>' : ""}`;
+}
+
+// Popup a partir de um valor clicado na tabela "Venda por dia".
+let relLinhasDia = [];
+let relFiltrosPopup = [];
+let relPeriodoRotulo = "";
+function attrPopupVendas(filtro) {
+  const i = relFiltrosPopup.push(filtro) - 1;
+  return ` class="rel-clicavel" onclick="abrirPopupVendas(${i})" title="Ver as notas"`;
+}
+function abrirPopupVendas(i) {
+  const f = relFiltrosPopup[i];
+  if (!f) return;
+  const linhas = relLinhasDia.filter(l =>
+    f.tipos.includes(l.tipo) &&
+    (!f.responsavel || (l.responsavel || l.vendedor) === f.responsavel) &&
+    (!f.dia || paraDataBR(l.data).slice(0, 5) === f.dia));
+  el("mv-titulo").textContent = f.titulo;
+  el("mv-subtitulo").textContent = f.dia ? `Dia ${f.dia}` : relPeriodoRotulo;
+  el("mv-corpo").innerHTML = htmlTabelaVendas(linhas, { mostrarVendedor: true, alturaMax: "60vh" });
+  el("modal-vendas-overlay").classList.remove("hidden");
+}
+
+// ── Visão "Vendas por vendedor" ───────────────────────────────────────────
+let rvLinhas = [], rvIniciado = false, rvSeqBusca = 0;
+function mudarVisaoRelatorio(visao) {
+  el("rel-view-dia").classList.toggle("hidden", visao !== "dia");
+  el("rel-view-vendedor").classList.toggle("hidden", visao !== "vendedor");
+  el("rel-btn-view-dia").classList.toggle("ativo", visao === "dia");
+  el("rel-btn-view-vendedor").classList.toggle("ativo", visao === "vendedor");
+  if (visao === "vendedor") inicializarVendasPorVendedor();
+}
+function ajustarModoPeriodoRV() {
+  const pers = el("rv-modo").value === "personalizado";
+  document.querySelectorAll(".rv-mes").forEach(e => e.classList.toggle("hidden", pers));
+  document.querySelectorAll(".rv-pers").forEach(e => e.classList.toggle("hidden", !pers));
+}
+async function inicializarVendasPorVendedor() {
+  if (!rvIniciado) {
+    rvIniciado = true;
+    el("rv-mes").innerHTML = MESES_NOME.map((nome, i) => `<option value="${i + 1}">${nome}</option>`).join("");
+    const hoje = new Date();
+    el("rv-ano").value = el("rel-ano").value || hoje.getFullYear();
+    el("rv-mes").value = el("rel-mes").value || (hoje.getMonth() + 1);
+    const iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    el("rv-de").value = iso(new Date(hoje.getFullYear(), hoje.getMonth(), 1));
+    el("rv-ate").value = iso(hoje);
+    try { await carregarListaVendedores(); } catch (e) { /* filtro funciona só com os nomes do período */ }
+    atualizarSelectVendedorRV();
+  }
+  buscarVendasPorVendedor();
+}
+function periodoRV() {
+  if (el("rv-modo").value === "personalizado") {
+    const de = el("rv-de").value, ate = el("rv-ate").value;
+    if (!de || !ate) return null;
+    return { de, ate, rotulo: `${fmtData(de)} a ${fmtData(ate)}` };
+  }
+  const ano = parseInt(el("rv-ano").value, 10), mes = parseInt(el("rv-mes").value, 10);
+  if (!ano || !mes) return null;
+  const ultimo = new Date(ano, mes, 0).getDate();
+  const mm = String(mes).padStart(2, "0");
+  return { de: `${ano}-${mm}-01`, ate: `${ano}-${mm}-${String(ultimo).padStart(2, "0")}`, rotulo: `${MESES_NOME[mes - 1]}/${ano}` };
+}
+function atualizarSelectVendedorRV() {
+  const sel = el("rv-vendedor");
+  const atual = sel.value;
+  preencherSelectVendedores(sel, atual, "Todos", rvLinhas.map(l => l.vendedor));
+}
+async function buscarVendasPorVendedor() {
+  const p = periodoRV();
+  if (!p) return;
+  if (p.de > p.ate) { el("rv-resultado").innerHTML = '<div class="state-center">A data inicial é depois da final.</div>'; return; }
+  const seq = ++rvSeqBusca;
+  el("rv-resultado").innerHTML = '<div class="state-center"><div class="spinner"></div><p>Buscando vendas...</p></div>';
+  try {
+    const r = await fetch(`/api/relatorios?acao=cache&dataInicial=${paraDataBR(p.de)}&dataFinal=${paraDataBR(p.ate)}`);
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.erro || "Erro ao buscar vendas");
+    if (seq !== rvSeqBusca) return; // chegou uma busca mais nova no meio
+    rvLinhas = d.linhas || [];
+    rvLinhas.rotulo = p.rotulo;
+    atualizarSelectVendedorRV();
+    renderVendasPorVendedor();
+  } catch (e) {
+    if (seq === rvSeqBusca) el("rv-resultado").innerHTML = `<div class="state-center">Erro: ${escAttr(e.message)}</div>`;
+  }
+}
+function renderVendasPorVendedor() {
+  const filtro = el("rv-vendedor").value.toLowerCase();
+  const grupos = new Map();
+  rvLinhas.forEach(l => {
+    const nome = l.vendedor || "Sem vendedor";
+    if (filtro && nome.toLowerCase() !== filtro) return;
+    if (!grupos.has(nome)) grupos.set(nome, []);
+    grupos.get(nome).push(l);
+  });
+  const lista = [...grupos.entries()].map(([nome, linhas]) => ({ nome, linhas, total: linhas.reduce((s, l) => s + valorAssinadoVenda(l), 0) }))
+    .sort((a, b) => b.total - a.total);
+  if (!lista.length) {
+    el("rv-resultado").innerHTML = `<div class="state-center">Nenhuma venda ${filtro ? "desse vendedor " : ""}em ${escAttr(rvLinhas.rotulo || "período")}.</div>`;
+    return;
+  }
+  const totalGeral = lista.reduce((s, g) => s + g.total, 0);
+  const qtdNotas = lista.reduce((s, g) => s + g.linhas.length, 0);
+  let html = `<p style="font-size:13px;color:var(--tx2);margin-bottom:12px;">${escAttr(rvLinhas.rotulo || "")} · ${lista.length} ${lista.length === 1 ? "vendedor" : "vendedores"} · ${qtdNotas} notas · <strong>${formatarMoeda(totalGeral)}</strong> <span style="color:var(--mt);">(devoluções já descontadas)</span></p>`;
+  html += lista.map(g => {
+    const carteiras = [...new Set(g.linhas.map(l => l.responsavel).filter(r => r && r !== g.nome))];
+    return `<div class="rv-grupo">
+      <div class="rv-grupo-hdr">
+        <div><strong>${escAttr(g.nome)}</strong>${carteiras.map(c => ` <span class="c-cnpj">${escAttr(c)}</span>`).join("")}
+          <span style="font-size:12px;color:var(--mt);margin-left:6px;">${g.linhas.length} ${g.linhas.length === 1 ? "nota" : "notas"}</span></div>
+        <div class="rv-grupo-tot">${formatarMoeda(g.total)}</div>
+      </div>
+      ${htmlTabelaVendas(g.linhas)}
+    </div>`;
+  }).join("");
+  el("rv-resultado").innerHTML = html;
 }
 
 // CONTATOS & PROPOSTAS (lançamento manual)

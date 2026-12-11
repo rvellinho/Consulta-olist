@@ -16,7 +16,7 @@ const {
   buscarAlteracoes, buscarClientePorCnpj, temMarcador,
   buscarMapeamentoResponsavel, resolverResponsavel,
   buscarTodasNotas, buscarTodasNotasServico, buscarDetalheNotaServico, buscarDetalheNotaFiscal,
-  buscarTodosPedidos, buscarDetalhePedido,
+  buscarTodosPedidos, buscarDetalhePedido, extrairNumeroPedido,
   extrairReferenciaOrigem, buscarVendedorDaNotaOrigem,
   salvarNoCache,
   buscarDataMaisAntigaCache,
@@ -82,11 +82,26 @@ const FRESCOR_REBUSCA_MS = 6 * 60 * 60 * 1000;
 async function buscarCacheProdutoPorId(empresa, dataInicial, dataFinal) {
   const supaHost = SUPABASE_URL.replace("https://", "");
   const r = await httpsRequest("GET", supaHost,
-    `/rest/v1/relatorio_cache?tipo=eq.produto&empresa=eq.${empresa}&data=gte.${paraIso(dataInicial)}&data=lte.${paraIso(dataFinal)}&select=id_olist,valor_frete,cliente_codigo,atualizado_em`,
+    `/rest/v1/relatorio_cache?tipo=eq.produto&empresa=eq.${empresa}&data=gte.${paraIso(dataInicial)}&data=lte.${paraIso(dataFinal)}&select=id_olist,valor_frete,cliente_codigo,numero_pedido,atualizado_em`,
     null, supaHeaders);
   if (r.status !== 200) throw new Error(`falha ao ler cache de produto: HTTP ${r.status}`);
   const mapa = new Map();
   for (const l of (parseJSON(r.text) || [])) if (l.id_olist) mapa.set(String(l.id_olist), l);
+  return mapa;
+}
+
+async function buscarContatosPorCnpj(supaHost, empresa, cnpjs) {
+  const limpos = [...new Set(cnpjs.map(c => String(c || "").replace(/\D/g, "")).filter(Boolean))];
+  const mapa = new Map();
+  for (let i = 0; i < limpos.length; i += 150) {
+    const lote = limpos.slice(i, i + 150);
+    const r = await httpsRequest("GET", supaHost,
+      `/rest/v1/olist_contatos?empresa=eq.${empresa}&cpf_cnpj_limpo=in.(${lote.join(",")})&select=cpf_cnpj_limpo,codigo,fantasia`,
+      null, supaHeaders);
+    // Fantasia é só enfeite do relatório — falha aqui não pode derrubar a tela.
+    if (r.status !== 200) continue;
+    for (const c of (parseJSON(r.text) || [])) if (!mapa.has(c.cpf_cnpj_limpo)) mapa.set(c.cpf_cnpj_limpo, c);
+  }
   return mapa;
 }
 
@@ -107,6 +122,7 @@ async function coletarProdutosSync(tokenV2, dataInicial, dataFinal, cacheados) {
         vendedor: alt?.vendedor || n.nome_vendedor || "Sem vendedor",
         valor: parseFloat(n.valor || 0),
         valorFrete: jaCacheada.valor_frete != null ? parseFloat(jaCacheada.valor_frete) : null,
+        numeroPedido: jaCacheada.numero_pedido ?? null,
         clienteCnpj: n.cliente?.cpf_cnpj || null,
         clienteRazaoSocial: n.cliente?.nome || null,
         clienteCodigo: jaCacheada.cliente_codigo || undefined,
@@ -132,6 +148,8 @@ async function coletarProdutosSync(tokenV2, dataInicial, dataFinal, cacheados) {
       // `detalhe` já é buscado acima só pra checar marcador/natureza; captar
       // esse campo aqui não custa nenhuma chamada nova à Olist.
       valorFrete: parseFloat(detalhe.valor_frete || 0),
+      // "Nº Pedido: X" na observação da NF — relatório de vendas por vendedor.
+      numeroPedido: extrairNumeroPedido(detalhe),
       clienteCnpj: n.cliente?.cpf_cnpj || null,
       clienteRazaoSocial: n.cliente?.nome || null,
     });
@@ -228,6 +246,7 @@ async function coletarPedidosMarcadosSync(tokenV2, marcador, margemDias, dataIni
       data: alt?.data_emissao ? formatarDataBR(alt.data_emissao) : p.data_prevista,
       vendedor: alt?.vendedor || p.nome_vendedor || "Sem vendedor",
       valor: parseFloat(p.valor || 0),
+      numeroPedido: p.numero,
       clienteCnpj: detalhe?.cliente?.cpf_cnpj || null,
       clienteRazaoSocial: detalhe?.cliente?.nome || null,
     });
@@ -457,7 +476,7 @@ module.exports = async (req, res) => {
       if (!id) return res.status(400).json({ erro: "id obrigatorio" });
       const nota = await buscarDetalheNotaFiscal(tokenV2, id);
       const excluir = temMarcador(nota, MARCADOR_VENDA_FUTURA_EXCLUIR) || naturezaProdutoExcluida(nota);
-      return res.status(200).json({ excluir });
+      return res.status(200).json({ excluir, numeroPedido: extrairNumeroPedido(nota) });
     }
 
     // ── AÇÃO: notas de entrada candidatas a devolução no período ─────
@@ -652,14 +671,27 @@ module.exports = async (req, res) => {
         buscarMapeamentoResponsavel(),
       ]);
 
+      // Nome fantasia (e código, quando a nota não trouxe) vem do espelho de
+      // contatos no Supabase — sem nenhuma chamada à Olist.
+      const contatosPorCnpj = await buscarContatosPorCnpj(supaHost, empresa,
+        (Array.isArray(linhasBrutas) ? linhasBrutas : []).map(l => l.cliente_cnpj));
+
       const linhas = (Array.isArray(linhasBrutas) ? linhasBrutas : []).map(l => {
         const alt = mapaAlteracoesPorTipo[l.tipo]?.[normalizarNumero(l.numero_nota)];
         const vendedor = alt?.vendedor || l.vendedor;
+        const contato = contatosPorCnpj.get(String(l.cliente_cnpj || "").replace(/\D/g, ""));
         return {
           ...l,
           vendedor,
           data: alt?.data_emissao || l.data,
           responsavel: resolverResponsavel(mapeamentoResponsavel, vendedor, l.tipo),
+          cliente_codigo: l.cliente_codigo || contato?.codigo || null,
+          cliente_fantasia: contato?.fantasia || null,
+          // Sinaliza o que foi corrigido à mão na tela de Alterações, pra os
+          // relatórios detalhados destacarem o campo.
+          alterado_vendedor: !!alt?.vendedor,
+          alterado_data: !!alt?.data_emissao,
+          alteracao_obs: alt ? (alt.observacao || null) : null,
         };
       });
 

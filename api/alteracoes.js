@@ -33,8 +33,13 @@ function parseBody(reqBody) {
 // A Olist grava vendedor como "Rafael Vellinho" (só a primeira letra maiúscula).
 // Normalizamos aqui pra "RAFAEL VELLINHO" ou "rafael vellinho" digitado na tela
 // de Alterações caírem na mesma coluna do relatório, e não virarem vendedor novo.
+// Desde 2026-12-11 o nome vem de uma lista suspensa (grafia exata do cadastro,
+// ex: "Loja (Rampa)") — nome com maiúsculas e minúsculas misturadas é mantido
+// como veio; só nome todo em MAIÚSCULO ou todo em minúsculo é ajustado.
 function normalizarVendedor(nome) {
   if (!nome) return nome;
+  const limpo = nome.trim().replace(/\s+/g, " ");
+  if (limpo !== limpo.toUpperCase() && limpo !== limpo.toLowerCase()) return limpo;
   return nome.trim().replace(/\s+/g, " ").toLowerCase()
     .replace(/(^|\s)(\S)/g, (m, sep, c) => sep + c.toUpperCase());
 }
@@ -56,6 +61,34 @@ module.exports = async (req, res) => {
   const supaHost = SUPABASE_URL.replace("https://", "");
 
   try {
+    // GET ?acao=vendedores — lista pra lista suspensa da tela de Alterações e do
+    // filtro do relatório por vendedor: o cadastro de vendedores da Olist (espelho
+    // olist_vendedores, atualizado todo dia pelo cron de contatos) + qualquer nome
+    // que já apareceu numa nota do relatório e não está no cadastro (vendedor
+    // antigo/inativado). Como as duas fontes são atualizadas pelas rotinas
+    // automáticas, um vendedor novo entra na lista sozinho.
+    if (req.method === "GET" && req.query.acao === "vendedores") {
+      const empresa = String(req.query.empresa || "rampa").toLowerCase();
+      const [rCad, rCache] = await Promise.all([
+        httpsRequest("GET", supaHost, `/rest/v1/olist_vendedores?empresa=eq.${empresa}&select=nome`, null, supaHeaders),
+        httpsRequest("GET", supaHost, `/rest/v1/relatorio_cache?empresa=eq.${empresa}&select=vendedor&limit=20000`, null, supaHeaders),
+      ]);
+      if (rCad.status !== 200 || rCache.status !== 200) {
+        return res.status(502).json({ erro: `falha ao ler vendedores (HTTP ${rCad.status}/${rCache.status})` });
+      }
+      const chave = n => normalizarVendedor(n).toLowerCase();
+      const cadastro = [...new Map((parseJSON(rCad.text) || []).filter(v => v.nome).map(v => [chave(v.nome), v.nome.trim()])).values()];
+      const noCadastro = new Set(cadastro.map(chave));
+      const vistosMapa = new Map();
+      for (const l of (parseJSON(rCache.text) || [])) {
+        if (!l.vendedor || /^sem vendedor$/i.test(l.vendedor.trim())) continue;
+        const k = chave(l.vendedor);
+        if (!noCadastro.has(k) && !vistosMapa.has(k)) vistosMapa.set(k, l.vendedor.trim());
+      }
+      const ordenar = arr => arr.sort((x, y) => x.localeCompare(y, "pt-BR"));
+      return res.status(200).json({ cadastro: ordenar(cadastro), outros: ordenar([...vistosMapa.values()]) });
+    }
+
     // GET — listar todas as alterações
     if (req.method === "GET") {
       const r = await httpsRequest("GET", supaHost,

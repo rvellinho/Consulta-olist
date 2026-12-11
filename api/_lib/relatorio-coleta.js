@@ -217,7 +217,7 @@ function resolverResponsavel(mapeamento, vendedor, tipo) {
 async function buscarAlteracoes(tipoNota) {
   const supaHost = SUPABASE_URL.replace("https://", "");
   const r = await httpsRequest("GET", supaHost,
-    `/rest/v1/alteracoes_relatorio?tipo_nota=eq.${tipoNota}&select=numero_nota,vendedor,data_emissao`,
+    `/rest/v1/alteracoes_relatorio?tipo_nota=eq.${tipoNota}&select=numero_nota,vendedor,data_emissao,observacao`,
     null, supaHeaders);
   const data = parseJSON(r.text);
   const mapa = {};
@@ -376,6 +376,15 @@ async function buscarDetalhePedido(tokenV2, id) {
   return parseJSON(r.text).retorno?.pedido || null;
 }
 
+// ── Número do pedido de venda que originou a NF ───────────────────────────
+// A Tiny escreve "Nº Pedido: 1429" na observação da NF gerada a partir de um
+// pedido (confirmado ao vivo, 2026-12-11). Sem isso, devolve null — quem chama
+// pode cair no id_venda (id interno do pedido) e buscar o número pelo detalhe.
+function extrairNumeroPedido(detalhe) {
+  const m = String(detalhe?.obs || "").match(/N[ºo°.]*\s*Pedido:\s*(\d+)/i);
+  return m ? m[1] : null;
+}
+
 // ── Devolução: referência à nota de venda original ───────────────────────
 function extrairReferenciaOrigem(obs) {
   const mNumero = (obs || "").match(/N[uú]mero da NF-e referenciada:\s*(\d+)/i);
@@ -421,7 +430,12 @@ async function salvarNoCache(empresa, tipo, dataInicial, dataFinal, linhas, opco
   const unicas = [...new Map(linhas.map(l => [String(l.numero), l])).values()];
   if (unicas.length > 0) {
     const mapeamento = await buscarMapeamentoResponsavel();
+    // numero_pedido só vai no payload quando a coleta sabe dele — numa gravação
+    // que não traz esse campo (ex: fluxo manual da tela) a coluna fica de fora e
+    // o valor já salvo é preservado (merge-duplicates só mexe nas colunas enviadas).
+    const temNumeroPedido = unicas.some(l => l.numeroPedido !== undefined);
     const payload = JSON.stringify(unicas.map(l => ({
+      ...(temNumeroPedido ? { numero_pedido: l.numeroPedido != null ? String(l.numeroPedido) : null } : {}),
       tipo, empresa,
       numero_nota: String(l.numero),
       id_olist: l.id ? String(l.id) : null,
@@ -604,6 +618,7 @@ async function upsertCacheLinha(empresa, tipo, linha) {
     cliente_cnpj: linha.clienteCnpj || null,
     cliente_codigo: linha.clienteCodigo || null,
     cliente_razao_social: linha.clienteRazaoSocial || null,
+    numero_pedido: linha.numeroPedido != null ? String(linha.numeroPedido) : null,
   });
   const r = await httpsRequest("POST", supaHost,
     "/rest/v1/relatorio_cache?on_conflict=tipo,numero_nota,empresa",
@@ -708,6 +723,7 @@ async function revalidarNotas(tokenV2, empresa, tipoCache, tipoNotaOlist, dataIn
       // Mesmo campo capturado na coleta normal (coletarProdutosSync, api/relatorios.js)
       // — usado pela Análise Complementar (Margem de Produtos/Fretes).
       valorFrete: tipoCache === "produto" ? parseFloat(detalhe.valor_frete || 0) : null,
+      numeroPedido: tipoCache === "produto" ? extrairNumeroPedido(detalhe) : null,
       clienteCnpj: cnpj, clienteCodigo,
       clienteRazaoSocial: detalhe.cliente?.nome || null,
     });
@@ -845,6 +861,7 @@ async function revalidarPedidos(tokenV2, empresa, tipoCache, marcador, margemDia
       data: alt?.data_emissao ? formatarDataBR(alt.data_emissao) : p.data_prevista,
       vendedor: alt?.vendedor || p.nome_vendedor || "Sem vendedor",
       valor: parseFloat(p.valor || 0),
+      numeroPedido: p.numero,
       clienteCnpj: cnpj, clienteCodigo,
       clienteRazaoSocial: detalhe?.cliente?.nome || null,
     });
@@ -865,7 +882,7 @@ module.exports = {
   buscarAlteracoes, buscarClientePorCnpj, temMarcador,
   buscarMapeamentoResponsavel, resolverResponsavel,
   buscarTodasNotas, buscarTodasNotasServico, buscarDetalheNotaServico, buscarDetalheNotaFiscal,
-  buscarTodosPedidos, buscarDetalhePedido,
+  buscarTodosPedidos, buscarDetalhePedido, extrairNumeroPedido,
   extrairReferenciaOrigem, buscarVendedorDaNotaOrigem,
   salvarNoCache, definirPrazoOlist,
   buscarDataMaisAntigaCache,

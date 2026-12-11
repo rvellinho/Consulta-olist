@@ -3015,6 +3015,49 @@ que é um corte seco, sem passar por nenhum `catch`.
 - **Dados recuperados na hora**: rodada manual das duas empresas repôs 09/12 (Rampa: 13 notas,
   R$57.974,13) e o parcial de 10/12.
 
+### Relatório de Vendas: notas por vendedor, valores clicáveis e lista de vendedores (2026-12-11)
+Três pedidos do Rafael, entregues juntos:
+
+- **Lista suspensa de vendedor na tela de Alterações** (antes era texto livre).
+  `GET /api/alteracoes?acao=vendedores&empresa=` devolve `{cadastro, outros}`: `cadastro` é o
+  espelho `olist_vendedores` (cadastro de vendedores da Olist, o mesmo do campo vendedor dos
+  pedidos — atualizado pelo cron diário de contatos), `outros` são nomes que já apareceram em
+  alguma nota do `relatorio_cache` e não estão no cadastro (vendedor antigo/inativado). As duas
+  fontes são mantidas pelas rotinas automáticas — vendedor novo entra na lista sozinho, sem tabela
+  própria. Uma alteração antiga com nome fora da lista continua aparecendo selecionada ao editar.
+  `normalizarVendedor` (`api/alteracoes.js`) passou a manter como veio todo nome com maiúsculas e
+  minúsculas misturadas — só ajusta nome digitado todo em MAIÚSCULO/minúsculo. Antes, "Loja (Rampa)"
+  virava "Loja (rampa)" e quebrava o DE-PARA de responsável.
+- **Visão "Vendas por vendedor"** na aba Relatórios (botão ao lado de "Venda por dia"): período mês
+  fechado ou personalizado, filtro de vendedor opcional; sem filtro, agrupa por vendedor (nome +
+  carteira + nº de notas + total, ordenado pelo total) com a lista de notas de cada um. Lê o mesmo
+  `acao=cache` da visão por dia (nada novo bate na Olist). Devolução entra NEGATIVA na lista e no
+  total, então o total geral bate com o "Total Geral" da visão por dia (conferido: nov/2026,
+  R$ 526.207,93 nas duas).
+- **Valores clicáveis na visão "Venda por dia"**: cada célula de dia × carteira, o total do dia e
+  as linhas Total Bruto / Devoluções / Notas de Produto / Notas de Serviço / Representação / Total
+  Geral (por carteira e no total) abrem um popup com as notas que formam aquele valor. Conferido
+  por script: os 116 valores clicáveis de nov/2026 batem com o total do popup (Devoluções aparece
+  negativo no popup, porque é subtraído).
+- **Tabela de notas (popup e relatório por vendedor)**: Pedido, Nota, Emissão/Faturamento (data de
+  faturamento = `data_prevista` pra representação/águia, que já é o que o cache guarda), Tipo,
+  Vendedor (só no popup), Cód. cliente, Cliente (razão social + fantasia), Valor. Campo corrigido
+  na tela de Alterações ganha a marca ✎ (com a observação da alteração no tooltip) — `acao=cache`
+  agora devolve `alterado_vendedor`/`alterado_data`/`alteracao_obs`. **Não marca** correção
+  feita direto no banco (SQL manual) — só o que passou pela tela de Alterações.
+- **Dados novos**:
+  - `relatorio_cache.numero_pedido` (migration 2026-12-11): pra nota de produto, vem da observação
+    da NF ("Nº Pedido: 1429", escrito pela própria Tiny — `extrairNumeroPedido` em
+    `api/_lib/relatorio-coleta.js`), capturado na coleta normal, no catch-up de `idsFaltantes` e
+    no fluxo manual da tela, sem chamada extra à Olist (o detalhe da nota já era buscado). Pra
+    representação/águia é o próprio número do pedido. Serviço/devolução não têm pedido ("—").
+    `salvarNoCache` só manda a coluna quando a coleta sabe dela — nunca apaga um número já salvo.
+    Backfill único das ~1.080 notas de produto da Rampa já cacheadas rodado em 2026-12-11 (script
+    fora do repo, detalhe nota a nota no ritmo normal de 2s).
+  - Nome fantasia: `acao=cache` cruza `cliente_cnpj` com o espelho `olist_contatos` (Supabase) e
+    devolve `cliente_fantasia` (+ `cliente_codigo` quando a nota não trouxe) — sem Olist.
+- Tudo isso é Rampa-only, como o resto da aba Relatórios.
+
 ---
 
 ## Análise Complementar: Margem de Produtos por vendedor + Fretes (2026-12-02)
