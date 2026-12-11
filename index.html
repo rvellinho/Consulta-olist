@@ -243,7 +243,7 @@
           </div>
         </div>
         <button class="drop-item" type="button" onclick="acaoRelatorioVendaDiaMenu()">📈 Relatório Venda x Dia</button>
-        <button class="drop-item" type="button" onclick="acaoRelatorioVendedorMenu()">👤 Relatório Vendas por Vendedor</button>
+        <button class="drop-item" type="button" onclick="acaoRelatorioVendedorMenu()">👤 Relatório Vendas por Carteira</button>
       </div>
     </div>
     <div class="nav-tab-drop hidden" id="tab-financeiro">
@@ -432,7 +432,7 @@
     </div>
 
     <div id="rel-view-vendedor" class="hidden">
-      <h3 style="font-size:15px;margin:0 0 12px;">Vendas por vendedor</h3>
+      <h3 style="font-size:15px;margin:0 0 12px;">Vendas por carteira</h3>
       <div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:12px;align-items:flex-end;">
         <div class="fg-sm" style="width:160px;">
           <label>Período</label>
@@ -446,8 +446,8 @@
         <div class="fg-sm rv-pers hidden" style="width:160px;"><label>De</label><input type="date" id="rv-de" onchange="buscarVendasPorVendedor()" /></div>
         <div class="fg-sm rv-pers hidden" style="width:160px;"><label>Até</label><input type="date" id="rv-ate" onchange="buscarVendasPorVendedor()" /></div>
         <div class="fg-sm" style="min-width:220px;">
-          <label>Vendedor</label>
-          <select id="rv-vendedor" onchange="renderVendasPorVendedor()"><option value="">Todos</option></select>
+          <label>Carteira</label>
+          <select id="rv-vendedor" onchange="renderVendasPorVendedor()"><option value="">Todas</option></select>
         </div>
       </div>
       <div id="rv-resultado"></div>
@@ -2594,6 +2594,15 @@ function preencherSelectVendedores(sel, valorAtual, rotuloVazio, extras) {
 
 const ROTULO_TIPO_VENDA = { produto: "Venda interna", aguia: "Águia (outro CNPJ)", representacao: "Representação", servico: "Serviço", devolucao: "Devolução" };
 const TIPOS_PEDIDO_SEM_NF = ["representacao", "aguia"];
+// Mesma regra das colunas do "Venda por dia": carteira (responsável) da nota,
+// vinda do DE-PARA vendedor→carteira aplicado no backend (acao=cache).
+function carteiraDaLinha(l) { return l.responsavel || l.vendedor || "Sem responsável"; }
+// Ordem das carteiras = ordem das colunas do "Venda por dia"; o resto vai no fim, em ordem alfabética.
+function ordemCarteiras(nomes) {
+  const base = SEGMENTOS_RESPONSAVEL.flatMap(seg => seg.membros);
+  const extras = [...new Set(nomes)].filter(n => n && !base.includes(n)).sort((a, b) => a.localeCompare(b, "pt-BR"));
+  return [...base, ...extras];
+}
 function valorAssinadoVenda(l) { const v = parseFloat(l.valor) || 0; return l.tipo === "devolucao" ? -v : v; }
 
 // Tabela padrão de notas (popups e relatório por vendedor). Devolução entra
@@ -2609,24 +2618,24 @@ function htmlTabelaVendas(linhas, opcoes = {}) {
     const semNf = TIPOS_PEDIDO_SEM_NF.includes(l.tipo);
     const pedido = l.numero_pedido || (semNf ? l.numero_nota : "") || "—";
     const nf = semNf ? "—" : (l.numero_nota || "—");
-    const marcaVendedorNaNota = !opcoes.mostrarVendedor ? marca(l.alterado_vendedor, "Vendedor", l) : "";
+    const marcaVendedorNaNota = !opcoes.mostrarCarteira ? marca(l.alterado_vendedor, "Vendedor", l) : "";
     return `<tr>
       <td style="text-align:center;"><button type="button" class="tv-btn-alt" title="Lançar alteração nesta nota" onclick="abrirAlteracaoDaNota('${l.tipo}','${escAttr(String(l.numero_nota || "").replace(/'/g, ""))}')">✎</button></td>
       <td>${escAttr(pedido)}</td>
       <td>${escAttr(nf)}${marcaVendedorNaNota}</td>
       <td style="white-space:nowrap;">${fmtData(l.data)}${marca(l.alterado_data, "Data", l)}</td>
       <td><span class="tv-tipo tv-tipo-${l.tipo}">${ROTULO_TIPO_VENDA[l.tipo] || l.tipo}</span></td>
-      ${opcoes.mostrarVendedor ? `<td>${escAttr(l.vendedor || "Sem vendedor")}${marca(l.alterado_vendedor, "Vendedor", l)}</td>` : ""}
+      ${opcoes.mostrarCarteira ? `<td>${escAttr(carteiraDaLinha(l))}${marca(l.alterado_vendedor, "Vendedor", l)}</td>` : ""}
       <td>${escAttr(l.cliente_codigo || "—")}</td>
       <td>${escAttr(l.cliente_razao_social || "—")}${l.cliente_fantasia ? `<div class="tv-fantasia">${escAttr(l.cliente_fantasia)}</div>` : ""}</td>
       <td class="num"${v < 0 ? ' style="color:var(--red);"' : ""}>${formatarMoeda(v)}</td>
     </tr>`;
   }).join("");
-  const colunas = 7 + (opcoes.mostrarVendedor ? 1 : 0);
+  const colunas = 7 + (opcoes.mostrarCarteira ? 1 : 0);
   const temAlteracao = ord.some(l => l.alterado_vendedor || l.alterado_data);
   return `<div class="table-wrap" style="overflow:auto;${opcoes.alturaMax ? `max-height:${opcoes.alturaMax};` : ""}">
     <table class="tv-tab">
-      <thead><tr><th></th><th>Pedido</th><th>Nota</th><th>Emissão / Faturamento</th><th>Tipo</th>${opcoes.mostrarVendedor ? "<th>Vendedor</th>" : ""}<th>Cód. cliente</th><th>Cliente (razão social / fantasia)</th><th class="num">Valor</th></tr></thead>
+      <thead><tr><th></th><th>Pedido</th><th>Nota</th><th>Emissão / Faturamento</th><th>Tipo</th>${opcoes.mostrarCarteira ? "<th>Carteira</th>" : ""}<th>Cód. cliente</th><th>Cliente (razão social / fantasia)</th><th class="num">Valor</th></tr></thead>
       <tbody>${corpo}</tbody>
       <tfoot><tr><td colspan="${colunas}">${ord.length} ${ord.length === 1 ? "nota" : "notas"}</td><td class="num">${formatarMoeda(total)}</td></tr></tfoot>
     </table>
@@ -2654,7 +2663,7 @@ function mostrarPopupVendas(f) {
     (!f.dia || paraDataBR(l.data).slice(0, 5) === f.dia));
   el("mv-titulo").textContent = f.titulo;
   el("mv-subtitulo").textContent = f.dia ? `Dia ${f.dia}` : relPeriodoRotulo;
-  el("mv-corpo").innerHTML = htmlTabelaVendas(linhas, { mostrarVendedor: true, alturaMax: "60vh" });
+  el("mv-corpo").innerHTML = htmlTabelaVendas(linhas, { mostrarCarteira: true, alturaMax: "60vh" });
   el("modal-vendas-overlay").classList.remove("hidden");
 }
 
@@ -2706,7 +2715,6 @@ async function inicializarVendasPorVendedor() {
     const iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
     el("rv-de").value = iso(new Date(hoje.getFullYear(), hoje.getMonth(), 1));
     el("rv-ate").value = iso(hoje);
-    try { await carregarListaVendedores(); } catch (e) { /* filtro funciona só com os nomes do período */ }
     atualizarSelectVendedorRV();
   }
   buscarVendasPorVendedor();
@@ -2726,7 +2734,8 @@ function periodoRV() {
 function atualizarSelectVendedorRV() {
   const sel = el("rv-vendedor");
   const atual = sel.value;
-  preencherSelectVendedores(sel, atual, "Todos", rvLinhas.map(l => l.vendedor));
+  sel.innerHTML = `<option value="">Todas</option>` + ordemCarteiras(rvLinhas.map(carteiraDaLinha)).map(c => `<option value="${escAttr(c)}">${escAttr(c)}</option>`).join("");
+  sel.value = [...sel.options].some(o => o.value === atual) ? atual : "";
 }
 async function buscarVendasPorVendedor() {
   const p = periodoRV();
@@ -2748,28 +2757,29 @@ async function buscarVendasPorVendedor() {
   }
 }
 function renderVendasPorVendedor() {
-  const filtro = el("rv-vendedor").value.toLowerCase();
+  const filtro = el("rv-vendedor").value;
   const grupos = new Map();
   rvLinhas.forEach(l => {
-    const nome = l.vendedor || "Sem vendedor";
-    if (filtro && nome.toLowerCase() !== filtro) return;
+    const nome = carteiraDaLinha(l);
+    if (filtro && nome !== filtro) return;
     if (!grupos.has(nome)) grupos.set(nome, []);
     grupos.get(nome).push(l);
   });
+  const ordem = ordemCarteiras([...grupos.keys()]);
+  const segmentoDe = nome => (SEGMENTOS_RESPONSAVEL.find(seg => seg.membros.includes(nome)) || {}).nome || "OUTROS (não classificado)";
   const lista = [...grupos.entries()].map(([nome, linhas]) => ({ nome, linhas, total: linhas.reduce((s, l) => s + valorAssinadoVenda(l), 0) }))
-    .sort((a, b) => b.total - a.total);
+    .sort((a, b) => ordem.indexOf(a.nome) - ordem.indexOf(b.nome));
   if (!lista.length) {
-    el("rv-resultado").innerHTML = `<div class="state-center">Nenhuma venda ${filtro ? "desse vendedor " : ""}em ${escAttr(rvLinhas.rotulo || "período")}.</div>`;
+    el("rv-resultado").innerHTML = `<div class="state-center">Nenhuma venda ${filtro ? "dessa carteira " : ""}em ${escAttr(rvLinhas.rotulo || "período")}.</div>`;
     return;
   }
   const totalGeral = lista.reduce((s, g) => s + g.total, 0);
   const qtdNotas = lista.reduce((s, g) => s + g.linhas.length, 0);
-  let html = `<p style="font-size:13px;color:var(--tx2);margin-bottom:12px;">${escAttr(rvLinhas.rotulo || "")} · ${lista.length} ${lista.length === 1 ? "vendedor" : "vendedores"} · ${qtdNotas} notas · <strong>${formatarMoeda(totalGeral)}</strong> <span style="color:var(--mt);">(devoluções já descontadas)</span></p>`;
+  let html = `<p style="font-size:13px;color:var(--tx2);margin-bottom:12px;">${escAttr(rvLinhas.rotulo || "")} · ${lista.length} ${lista.length === 1 ? "carteira" : "carteiras"} · ${qtdNotas} notas · <strong>${formatarMoeda(totalGeral)}</strong> <span style="color:var(--mt);">(devoluções já descontadas)</span></p>`;
   html += lista.map(g => {
-    const carteiras = [...new Set(g.linhas.map(l => l.responsavel).filter(r => r && r !== g.nome))];
     return `<div class="rv-grupo">
       <div class="rv-grupo-hdr">
-        <div><strong>${escAttr(g.nome)}</strong>${carteiras.map(c => ` <span class="c-cnpj">${escAttr(c)}</span>`).join("")}
+        <div><strong>${escAttr(g.nome)}</strong> <span class="c-cnpj">${escAttr(segmentoDe(g.nome))}</span>
           <span style="font-size:12px;color:var(--mt);margin-left:6px;">${g.linhas.length} ${g.linhas.length === 1 ? "nota" : "notas"}</span></div>
         <div class="rv-grupo-tot">${formatarMoeda(g.total)}</div>
       </div>

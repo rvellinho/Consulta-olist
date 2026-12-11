@@ -3028,10 +3028,14 @@ Três pedidos do Rafael, entregues juntos:
   `normalizarVendedor` (`api/alteracoes.js`) passou a manter como veio todo nome com maiúsculas e
   minúsculas misturadas — só ajusta nome digitado todo em MAIÚSCULO/minúsculo. Antes, "Loja (Rampa)"
   virava "Loja (rampa)" e quebrava o DE-PARA de responsável.
-- **Visão "Vendas por vendedor"** na aba Relatórios (item próprio no menu Relatórios, logo abaixo
+- **Visão "Vendas por carteira"** na aba Relatórios (item próprio no menu Relatórios, logo abaixo
   de "Relatório Venda x Dia" — `acaoRelatorioVendedorMenu`/`mudarVisaoRelatorio`): período mês
-  fechado ou personalizado, filtro de vendedor opcional; sem filtro, agrupa por vendedor (nome +
-  carteira + nº de notas + total, ordenado pelo total) com a lista de notas de cada um. Lê o mesmo
+  fechado ou personalizado, filtro de carteira opcional; sem filtro, agrupa por **carteira**
+  (responsável), na mesma ordem das colunas do "Venda por dia", com a lista de notas de cada uma.
+  Primeira versão agrupava por vendedor — Rafael pediu a mesma regra do "Venda por dia" porque, por
+  vendedor, a Patrícia misturava CARTEIRA 5 (representação) com CARTEIRA 5 (C/M). Conferido:
+  o total de cada carteira em nov/2026 bate com o "Total Geral" da mesma coluna do "Venda por dia".
+  Os nomes internos (`rv-vendedor`, `renderVendasPorVendedor`) ficaram como estavam. Lê o mesmo
   `acao=cache` da visão por dia (nada novo bate na Olist). Devolução entra NEGATIVA na lista e no
   total, então o total geral bate com o "Total Geral" da visão por dia (conferido: nov/2026,
   R$ 526.207,93 nas duas).
@@ -3042,7 +3046,7 @@ Três pedidos do Rafael, entregues juntos:
   negativo no popup, porque é subtraído).
 - **Tabela de notas (popup e relatório por vendedor)**: Pedido, Nota, Emissão/Faturamento (data de
   faturamento = `data_prevista` pra representação/águia, que já é o que o cache guarda), Tipo,
-  Vendedor (só no popup), Cód. cliente, Cliente (razão social + fantasia), Valor. Campo corrigido
+  Carteira (só no popup), Cód. cliente, Cliente (razão social + fantasia), Valor. Campo corrigido
   na tela de Alterações ganha a marca ✎ (com a observação da alteração no tooltip) — `acao=cache`
   agora devolve `alterado_vendedor`/`alterado_data`/`alteracao_obs`. **Não marca** correção
   feita direto no banco (SQL manual) — só o que passou pela tela de Alterações.
