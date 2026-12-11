@@ -70,13 +70,31 @@ function naturezaProdutoExcluida(detalhe) {
   return NATUREZAS_PRODUTO_EXCLUIDAS.some(n => natureza.includes(n));
 }
 
+const HTTP_TIMEOUT_MS = 30000;
+
+// Prazo (timestamp em ms) depois do qual nenhuma chamada NOVA à Olist é feita —
+// definido só pelo sync diário (cron), pra função parar sozinha ANTES dos 300s
+// do maxDuration da Vercel e conseguir gravar o erro, em vez de ser morta no meio
+// sem deixar rastro (ver CLAUDE.md, "Cron de Relatórios morria por tempo"). Fora
+// do cron fica null (sem efeito nenhum nas telas que usam este módulo).
+let prazoOlistMs = null;
+function definirPrazoOlist(ts) { prazoOlistMs = ts || null; }
+
 function httpsRequest(method, hostname, path, body, headers) {
+  if (prazoOlistMs && hostname === "api.tiny.com.br" && Date.now() > prazoOlistMs) {
+    return Promise.reject(new Error("tempo esgotado: prazo interno da execução atingido antes desta chamada à Olist"));
+  }
   return new Promise((resolve, reject) => {
     const req = https.request({ hostname, path, method, headers }, (res) => {
       const chunks = []; res.on("data", c => chunks.push(c));
       res.on("end", () => resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString("utf8") }));
     });
     req.on("error", reject);
+    // Sem isso, uma conexão que a Olist deixa pendurada (sem responder nem fechar)
+    // segura a função inteira até a Vercel matá-la no maxDuration — sem cair em
+    // nenhum catch, sem gravar ultimo_erro. Visto em produção 2026-12-10: o cron das
+    // duas empresas marcou a tentativa e morreu sem salvar nada nem deixar erro.
+    req.setTimeout(HTTP_TIMEOUT_MS, () => req.destroy(new Error(`sem resposta em ${HTTP_TIMEOUT_MS / 1000}s (${hostname}${String(path).split("?")[0]})`)));
     if (body) req.write(body);
     req.end();
   });
@@ -389,18 +407,21 @@ async function buscarVendedorDaNotaOrigem(tokenV2, referencia) {
 // Substitui (apaga e recria) as linhas de um tipo dentro do período informado
 // — garante que notas que deixaram de existir/valer (ex: devolução cancelada,
 // pedido "aguia" que ganhou NF própria) somem do relatório na próxima sync.
-async function salvarNoCache(empresa, tipo, dataInicial, dataFinal, linhas) {
+async function salvarNoCache(empresa, tipo, dataInicial, dataFinal, linhas, opcoes = {}) {
   const supaHost = SUPABASE_URL.replace("https://", "");
   const isoInicial = paraIso(dataInicial);
   const isoFinal = paraIso(dataFinal);
 
-  await httpsRequest("DELETE", supaHost,
-    `/rest/v1/relatorio_cache?tipo=eq.${tipo}&empresa=eq.${empresa}&data=gte.${isoInicial}&data=lte.${isoFinal}`,
-    null, { ...supaHeaders, Prefer: "return=minimal" });
-
-  if (linhas.length > 0) {
+  // Ordem invertida em 2026-12-10: antes apagava o período inteiro e SÓ DEPOIS
+  // regravava — se a gravação falhasse (ou a função morresse) no meio, o período
+  // ficava vazio sem erro nenhum (ver "buraco no cache ... delete-then-insert não
+  // atômico" no CLAUDE.md). Agora grava primeiro (upsert pela chave única) e só
+  // então apaga do período o que NÃO veio nesta coleta (nota que deixou de valer).
+  // Uma falha em qualquer ponto deixa, no máximo, dado velho a mais — nunca buraco.
+  const unicas = [...new Map(linhas.map(l => [String(l.numero), l])).values()];
+  if (unicas.length > 0) {
     const mapeamento = await buscarMapeamentoResponsavel();
-    const payload = JSON.stringify(linhas.map(l => ({
+    const payload = JSON.stringify(unicas.map(l => ({
       tipo, empresa,
       numero_nota: String(l.numero),
       id_olist: l.id ? String(l.id) : null,
@@ -412,10 +433,26 @@ async function salvarNoCache(empresa, tipo, dataInicial, dataFinal, linhas) {
       cliente_cnpj: l.clienteCnpj || null,
       cliente_codigo: l.clienteCodigo || null,
       cliente_razao_social: l.clienteRazaoSocial || null,
+      // Quando o detalhe da nota foi buscado na Olist pela última vez — usado pela
+      // coleta incremental pra não rebuscar o que acabou de ser buscado.
+      atualizado_em: l.atualizadoEm || new Date().toISOString(),
     })));
-    await httpsRequest("POST", supaHost, "/rest/v1/relatorio_cache", payload,
+    const rUp = await httpsRequest("POST", supaHost, "/rest/v1/relatorio_cache?on_conflict=tipo,numero_nota,empresa", payload,
       { ...supaHeaders, "Content-Length": Buffer.byteLength(payload), Prefer: "resolution=merge-duplicates,return=minimal" });
+    if (rUp.status >= 300) throw new Error(`falha ao gravar ${tipo} no cache: HTTP ${rUp.status} ${String(rUp.text).slice(0, 300)}`);
   }
+
+  // semLimpeza: gravação PARCIAL (coleta interrompida no meio) — nunca apagar nada,
+  // senão as notas ainda não coletadas sumiriam do período.
+  if (opcoes.semLimpeza) return;
+
+  let filtroLimpeza = `/rest/v1/relatorio_cache?tipo=eq.${tipo}&empresa=eq.${empresa}&data=gte.${isoInicial}&data=lte.${isoFinal}`;
+  if (unicas.length > 0) {
+    const lista = unicas.map(l => `"${String(l.numero).replace(/"/g, "")}"`).join(",");
+    filtroLimpeza += `&numero_nota=not.in.(${encodeURIComponent(lista)})`;
+  }
+  const rDel = await httpsRequest("DELETE", supaHost, filtroLimpeza, null, { ...supaHeaders, Prefer: "return=minimal" });
+  if (rDel.status >= 300) throw new Error(`falha ao limpar ${tipo} no cache: HTTP ${rDel.status} ${String(rDel.text).slice(0, 300)}`);
 
   await atualizarStatusCache(empresa, isoInicial);
 }
@@ -568,9 +605,12 @@ async function upsertCacheLinha(empresa, tipo, linha) {
     cliente_codigo: linha.clienteCodigo || null,
     cliente_razao_social: linha.clienteRazaoSocial || null,
   });
-  await httpsRequest("POST", supaHost,
+  const r = await httpsRequest("POST", supaHost,
     "/rest/v1/relatorio_cache?on_conflict=tipo,numero_nota,empresa",
     payload, { ...supaHeaders, "Content-Length": Buffer.byteLength(payload), Prefer: "resolution=merge-duplicates,return=minimal" });
+  // Sem essa checagem uma falha de gravação passava como "adicionada" (ver
+  // "Erros conhecidos" nº 14 — escrita sem checar status).
+  if (r.status >= 300) throw new Error(`falha ao repor ${tipo} ${linha.numero} no cache: HTTP ${r.status} ${String(r.text).slice(0, 200)}`);
 }
 
 // tipoCache: "produto" | "devolucao"; tipoNotaOlist: "S" | "E" — reaproveita
@@ -827,7 +867,7 @@ module.exports = {
   buscarTodasNotas, buscarTodasNotasServico, buscarDetalheNotaServico, buscarDetalheNotaFiscal,
   buscarTodosPedidos, buscarDetalhePedido,
   extrairReferenciaOrigem, buscarVendedorDaNotaOrigem,
-  salvarNoCache,
+  salvarNoCache, definirPrazoOlist,
   buscarDataMaisAntigaCache,
   revalidarNotas, revalidarNotasServico, revalidarPedidos,
 };

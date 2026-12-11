@@ -43,12 +43,28 @@
       "schedule": "20 3 * * *"
     },
     {
-      "path": "/api/relatorios?acao=sync-diario",
+      "path": "/api/relatorios?acao=sync-diario&etapa=coleta",
       "schedule": "35 3 * * *"
     },
     {
-      "path": "/api/relatorios?acao=sync-diario&empresa=tf",
+      "path": "/api/relatorios?acao=sync-diario&empresa=tf&etapa=coleta",
       "schedule": "45 3 * * *"
+    },
+    {
+      "path": "/api/relatorios?acao=sync-diario&etapa=coleta&seNecessario=1",
+      "schedule": "25 5 * * *"
+    },
+    {
+      "path": "/api/relatorios?acao=sync-diario&empresa=tf&etapa=coleta&seNecessario=1",
+      "schedule": "15 6 * * *"
+    },
+    {
+      "path": "/api/relatorios?acao=sync-diario&etapa=revalidacao",
+      "schedule": "35 6 * * *"
+    },
+    {
+      "path": "/api/relatorios?acao=sync-diario&empresa=tf&etapa=revalidacao",
+      "schedule": "55 6 * * *"
     },
     {
       "path": "/api/estoque-sync-diario",

@@ -2884,7 +2884,7 @@ compra, impostos), foram remarcados pra caber inteiros dentro dessa janela de 6h
 ordem relativa de sempre (contatos → relatórios → estoque → financeiro → impostos) e um
 espaçamento de pelo menos ~15-20min entre qualquer par de chamadas. Horários finais, em UTC (ver
 `vercel.json` pro detalhe minuto a minuto): ping 03:00-03:05 · contatos 03:10-03:20 · relatórios
-03:35-03:45 · estoque-sync 04:00-04:15 · ordens de compra 04:30-04:40 · financeiro (5 chamadas por
+03:35-03:45 (coleta; + repescagem 05:25/06:15 e revalidação 06:35/06:55 desde 2026-12-10) · estoque-sync 04:00-04:15 · ordens de compra 04:30-04:40 · financeiro (5 chamadas por
 empresa, intercaladas com os 2 impostos) 04:55-08:25. O último horário (financeiro TF, 5ª chamada)
 cai às 08:25 UTC = 05:25 BRT — dentro da janela, com folga antes das 06h.
 
@@ -2963,6 +2963,57 @@ qualquer chamada à Olist, e `ultimo_erro` com o resumo dos tipos que falharam (
 Mesmo padrão já usado em `estoque_sync_status`/`financeiro_sync_status` — agora esse rastro
 sobrevive à expiração do log da Vercel (1h no Hobby), em vez de só aparecer como erro 500 sem
 deixar vestígio em lugar nenhum consultável depois.
+
+### Cron de Relatórios morria por tempo, sem salvar nada e sem gravar erro (achado e corrigido, 2026-12-10)
+Rafael reportou o Relatório de Vendas sem o dia 09/12, mesmo com o cron das 03h35/03h45 UTC tendo
+"rodado". `relatorio_cache_status` mostrava `ultima_tentativa_em` de 10/12 nas duas empresas, mas
+`ultima_atualizacao` parada em 09/12 e `ultimo_erro` **vazio** — ou seja, a função começou,
+não conseguiu salvar NENHUM tipo e não gravou erro: foi morta pela Vercel no `maxDuration` (300s),
+que é um corte seco, sem passar por nenhum `catch`.
+
+- **Causa medida ao vivo** (rodando a mesma rotina local, com tempo por etapa na resposta): a
+  chamada única fazia coleta (7 dias, ~55 notas por empresa, detalhe nota a nota a cada 2s) +
+  revalidação (listagem do histórico inteiro desde maio). Rampa: **292s** (produto 156s +
+  revalidação ~116s); TF: **251s** (produto 184s). Ou seja, já operava no limite em horário
+  comercial — de madrugada (horário em que outras integrações fazem carga na mesma conta Olist,
+  respostas mais lentas) passou dos 300s antes mesmo de terminar a etapa de produto. E a
+  revalidação cresce todo dia, porque o histórico cresce. Não era incidente pontual: ia piorar.
+- **Agravante**: `httpsRequest` (`api/_lib/relatorio-coleta.js`) não tinha timeout — uma conexão
+  que a Olist deixasse pendurada também segurava a função até a morte silenciosa.
+- **Correções** (`api/relatorios.js`, `api/_lib/relatorio-coleta.js`, `vercel.json`, `index.html`):
+  1. **Etapas separadas**: `?acao=sync-diario&etapa=coleta|revalidacao` (sem `etapa` = as duas,
+     pra chamada manual). Cron: coleta 03:35/03:45, **repescagem** da coleta 05:25/06:15
+     (`&seNecessario=1` — só roda se a coleta não concluiu sem erro nas últimas 6h), revalidação
+     06:35/06:55 (todos UTC, dentro da janela de madrugada pedida pelo Rafael). A repescagem vem
+     ANTES da revalidação de propósito: a revalidação também marca tentativa e limpa
+     `ultimo_erro`, e apagaria o sinal que a repescagem usa pra decidir se roda.
+  2. **Coleta incremental de produto**: nota já cacheada só tem o detalhe rebuscado na Olist se
+     foi emitida nos últimos `DIAS_REBUSCA_DETALHE` (2) dias E não foi rebuscada nas últimas 6h
+     (`relatorio_cache.atualizado_em`, que agora é gravado com o horário da busca do detalhe) — o
+     resto reaproveita frete/código do cliente do próprio cache. Medido: coleta sem nota nova caiu
+     de ~176s pra **20s**. Cancelamento/vendedor de nota antiga continuam cobertos pela revalidação.
+     **Troca consciente**: uma tag `vf-faturamento` corrigida no Tiny mais de ~2 dias depois da
+     emissão não é mais percebida pela coleta (antes, 7 dias) — se isso acontecer, recoletar o
+     período à mão.
+  3. **Prazo interno** (`definirPrazoOlist`): depois de 240s nenhuma chamada nova à Olist é feita
+     (lança "tempo esgotado"), sobrando tempo pra gravar o erro. Se a coleta de produto é
+     interrompida, o que já foi coletado é gravado **sem apagar nada** (`salvarNoCache(..., {
+     semLimpeza: true })`) — a repescagem continua de onde parou. Testado forçando prazo de 25s:
+     gravou 38 notas, registrou o erro, nenhuma linha sumiu.
+  4. **Alarme de último recurso**: `setTimeout` em 285s grava `ultimo_erro` ("tempo esgotado ...
+     etapa em andamento: X") se a execução ainda não terminou — nunca mais morte silenciosa.
+  5. **Timeout de 30s por chamada HTTP** em `httpsRequest`.
+  6. **`salvarNoCache` deixou de ser delete-then-insert**: agora grava primeiro (upsert por
+     `tipo,numero_nota,empresa`, checando status HTTP) e só depois apaga do período o que não veio
+     na coleta — fecha o risco de "buraco" documentado em "Bug: buraco no cache de Relatórios de
+     Vendas por delete-then-insert não atômico" (2026-11-23), que estava em aberto até aqui.
+  7. **Aviso na tela**: a linha "Última atualização" da aba Relatórios fica vermelha com a
+     mensagem quando `ultimo_erro` está preenchido, ou quando passou de 30h sem atualizar.
+- **Pendência a observar**: a revalidação lê o histórico inteiro do cache todo dia (hoje ~2min) e
+  cresce ~15s por mês de histórico — em alguns meses vai encostar no prazo. Quando isso acontecer
+  (vai aparecer como erro na tela, não silenciosamente), limitar a janela (ex: últimos 12 meses).
+- **Dados recuperados na hora**: rodada manual das duas empresas repôs 09/12 (Rampa: 13 notas,
+  R$57.974,13) e o parcial de 10/12.
 
 ---
 
@@ -3240,6 +3291,12 @@ era exposição teórica.
     (listagem da Olist, ou a correção manual) e corrigem com PATCH parcial quando diverge. Um
     mecanismo de revalidação que só decide "existe ou não existe" não basta quando o dado que pode
     mudar é um CAMPO da linha, não a linha inteira
+21. **Rotina que roda perto do `maxDuration` da Vercel, sem prazo interno** → ver "Cron de
+    Relatórios morria por tempo". A Vercel mata a função no limite sem passar por nenhum `catch` —
+    nada salvo, nenhum erro gravado, só a `ultima_tentativa_em` como pista. Medir o tempo real de
+    cada etapa (não estimar), manter folga grande (de madrugada a Olist é mais lenta), separar
+    etapas pesadas em chamadas diferentes, ter prazo interno que para antes do limite e um alarme
+    que grava erro se mesmo assim não terminar, e toda chamada HTTP com timeout
 
 ---
 

@@ -2103,6 +2103,15 @@ async function buscarRelatorioDoCache() {
     });
 
     let statusHtml = `Última atualização: <strong>${formatarDataHora(d.ultimaAtualizacao)}</strong>`;
+    // Aviso vermelho quando a rotina automática falhou ou está atrasada — antes a
+    // linha mostrava só a data, e uma madrugada perdida passava despercebida (caso
+    // real 2026-12-10). 30h = cron diário + folga pra repescagem.
+    const horasDesdeAtualizacao = d.ultimaAtualizacao ? (Date.now() - new Date(d.ultimaAtualizacao).getTime()) / 3600000 : Infinity;
+    if (d.ultimoErro) {
+      statusHtml += ` — <span style="color:var(--red);font-weight:600;">⚠️ a última sincronização automática (${formatarDataHora(d.ultimaTentativa)}) teve erro: ${String(d.ultimoErro).replace(/</g, "&lt;").slice(0, 300)}</span>`;
+    } else if (horasDesdeAtualizacao > 30) {
+      statusHtml += ` — <span style="color:var(--red);font-weight:600;">⚠️ atualização atrasada (mais de 30h sem sincronizar)</span>`;
+    }
     if (d.sincronizadoDesde && dataInicialIso < d.sincronizadoDesde) {
       statusHtml += ` — ⚠️ esse período é anterior à primeira sincronização (a partir de ${paraDataBR(d.sincronizadoDesde)}); pode estar incompleto.`;
     }
