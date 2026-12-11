@@ -3046,6 +3046,10 @@ Três pedidos do Rafael, entregues juntos:
   na tela de Alterações ganha a marca ✎ (com a observação da alteração no tooltip) — `acao=cache`
   agora devolve `alterado_vendedor`/`alterado_data`/`alteracao_obs`. **Não marca** correção
   feita direto no banco (SQL manual) — só o que passou pela tela de Alterações.
+- **Botão ✎ em cada nota** (1ª coluna da tabela, popup e relatório por vendedor): abre a tela de
+  Alterações já com tipo e número da nota preenchidos — ou a alteração que já existe pra essa nota,
+  em modo edição (`abrirAlteracaoDaNota`). Ao salvar, a tela fecha e a lista aberta é recarregada
+  (`altAoSalvar` → `recarregarVendasAbertas`, reabre o mesmo popup), já mostrando o dado corrigido.
 - **Dados novos**:
   - `relatorio_cache.numero_pedido` (migration 2026-12-11): pra nota de produto, vem da observação
     da NF ("Nº Pedido: 1429", escrito pela própria Tiny — `extrairNumeroPedido` em

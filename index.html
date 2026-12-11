@@ -151,6 +151,8 @@
     .tv-tipo-devolucao { background: var(--redl); border-color: #f8b4b4; color: var(--red); }
     .tv-tipo-servico { background: var(--gl); border-color: #a7f3d0; color: var(--g); }
     .tv-alt { display: inline-block; margin-left: 4px; font-size: 10px; font-weight: 700; color: var(--am); background: var(--aml); border: 1px solid #f6d860; border-radius: 4px; padding: 0 4px; cursor: help; }
+    .tv-btn-alt { border: 1px solid var(--br); background: #fff; border-radius: 6px; width: 26px; height: 24px; cursor: pointer; font-size: 12px; color: var(--mt); }
+    .tv-btn-alt:hover { border-color: var(--ac); color: var(--ac); background: var(--acl); }
     .rv-grupo { border: 1px solid var(--br); border-radius: var(--r); margin-bottom: 16px; overflow: hidden; box-shadow: var(--sh); }
     .rv-grupo-hdr { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 14px; background: var(--s2); border-bottom: 1px solid var(--br); flex-wrap: wrap; }
     .rv-grupo-hdr strong { font-size: 14px; }
@@ -1644,10 +1646,12 @@ async function excluirUsuario(id,login){
 
 // ALTERAÇÕES DO RELATÓRIO (correção manual de vendedor/data por nota)
 let alteracoesCache = {}, alteracaoEditandoId = null;
+let altAoSalvar = null; // preenchido quando a tela foi aberta pelo botão ✎ de uma nota
 
 function fecharModalAlt(e){ if(e.target===el("modal-alt-overlay")) el("modal-alt-overlay").classList.add("hidden"); }
 
 async function abrirModalAlteracoes(){
+  altAoSalvar = null;
   limparFormAlt();
   el("modal-alt-overlay").classList.remove("hidden");
   try { await carregarListaVendedores(true); } catch(e) { /* mostra a lista vazia + o que já estiver salvo */ }
@@ -1740,6 +1744,13 @@ async function salvarAlteracao(){
     const data = await res.json();
     if(!res.ok) throw new Error(data.erro || "Erro ao salvar");
     limparFormAlt();
+    if (altAoSalvar) {
+      // Veio do botão ✎ de uma nota: fecha e atualiza a lista que estava aberta.
+      const recarregar = altAoSalvar; altAoSalvar = null;
+      el("modal-alt-overlay").classList.add("hidden");
+      recarregar();
+      return;
+    }
     await carregarAlteracoes();
   }catch(e){
     const d = el("alt-msg"); d.textContent = e.message; d.className = "modal-msg msg-err"; d.classList.remove("hidden");
@@ -1752,6 +1763,7 @@ async function excluirAlteracao(id){
     const res = await fetch("/api/alteracoes", { method:"DELETE", headers:{"Content-Type":"application/json"}, body: JSON.stringify({id}) });
     if(!res.ok){ const d = await res.json(); throw new Error(d.erro); }
     carregarAlteracoes();
+    if (altAoSalvar) { limparFormAlt(); altAoSalvar(); }
   }catch(e){ alert("Erro ao excluir: " + e.message); }
 }
 
@@ -2599,6 +2611,7 @@ function htmlTabelaVendas(linhas, opcoes = {}) {
     const nf = semNf ? "—" : (l.numero_nota || "—");
     const marcaVendedorNaNota = !opcoes.mostrarVendedor ? marca(l.alterado_vendedor, "Vendedor", l) : "";
     return `<tr>
+      <td style="text-align:center;"><button type="button" class="tv-btn-alt" title="Lançar alteração nesta nota" onclick="abrirAlteracaoDaNota('${l.tipo}','${escAttr(String(l.numero_nota || "").replace(/'/g, ""))}')">✎</button></td>
       <td>${escAttr(pedido)}</td>
       <td>${escAttr(nf)}${marcaVendedorNaNota}</td>
       <td style="white-space:nowrap;">${fmtData(l.data)}${marca(l.alterado_data, "Data", l)}</td>
@@ -2613,9 +2626,9 @@ function htmlTabelaVendas(linhas, opcoes = {}) {
   const temAlteracao = ord.some(l => l.alterado_vendedor || l.alterado_data);
   return `<div class="table-wrap" style="overflow:auto;${opcoes.alturaMax ? `max-height:${opcoes.alturaMax};` : ""}">
     <table class="tv-tab">
-      <thead><tr><th>Pedido</th><th>Nota</th><th>Emissão / Faturamento</th><th>Tipo</th>${opcoes.mostrarVendedor ? "<th>Vendedor</th>" : ""}<th>Cód. cliente</th><th>Cliente (razão social / fantasia)</th><th class="num">Valor</th></tr></thead>
+      <thead><tr><th></th><th>Pedido</th><th>Nota</th><th>Emissão / Faturamento</th><th>Tipo</th>${opcoes.mostrarVendedor ? "<th>Vendedor</th>" : ""}<th>Cód. cliente</th><th>Cliente (razão social / fantasia)</th><th class="num">Valor</th></tr></thead>
       <tbody>${corpo}</tbody>
-      <tfoot><tr><td colspan="${colunas - 1}">${ord.length} ${ord.length === 1 ? "nota" : "notas"}</td><td class="num">${formatarMoeda(total)}</td></tr></tfoot>
+      <tfoot><tr><td colspan="${colunas}">${ord.length} ${ord.length === 1 ? "nota" : "notas"}</td><td class="num">${formatarMoeda(total)}</td></tr></tfoot>
     </table>
   </div>${temAlteracao ? '<p style="font-size:11px;color:var(--mt);margin-top:6px;"><span class="tv-alt">✎</span> dado corrigido manualmente na tela de Alterações (passe o mouse pra ver o detalhe)</p>' : ""}`;
 }
@@ -2628,9 +2641,13 @@ function attrPopupVendas(filtro) {
   const i = relFiltrosPopup.push(filtro) - 1;
   return ` class="rel-clicavel" onclick="abrirPopupVendas(${i})" title="Ver as notas"`;
 }
+let relPopupFiltroAtual = null;
 function abrirPopupVendas(i) {
   const f = relFiltrosPopup[i];
-  if (!f) return;
+  if (f) mostrarPopupVendas(f);
+}
+function mostrarPopupVendas(f) {
+  relPopupFiltroAtual = f;
   const linhas = relLinhasDia.filter(l =>
     f.tipos.includes(l.tipo) &&
     (!f.responsavel || (l.responsavel || l.vendedor) === f.responsavel) &&
@@ -2639,6 +2656,32 @@ function abrirPopupVendas(i) {
   el("mv-subtitulo").textContent = f.dia ? `Dia ${f.dia}` : relPeriodoRotulo;
   el("mv-corpo").innerHTML = htmlTabelaVendas(linhas, { mostrarVendedor: true, alturaMax: "60vh" });
   el("modal-vendas-overlay").classList.remove("hidden");
+}
+
+// Botão ✎ de cada nota: abre a tela de Alterações já preenchida (ou a alteração
+// que já existe pra essa nota, em modo edição). Ao salvar/excluir, a lista que
+// estava aberta é recarregada pra já mostrar o dado corrigido.
+async function abrirAlteracaoDaNota(tipo, numero) {
+  // Preenche na hora (a lista de vendedores e as alterações chegam logo depois).
+  limparFormAlt();
+  el("alt-tipo").value = tipo;
+  el("alt-numero").value = numero;
+  el("modal-alt-overlay").classList.remove("hidden");
+  altAoSalvar = recarregarVendasAbertas;
+  try { await carregarListaVendedores(); } catch (e) { /* segue com a lista vazia */ }
+  if (!alteracaoEditandoId) preencherSelectVendedores(el("alt-vendedor"), el("alt-vendedor").value, "— não alterar —");
+  await carregarAlteracoes();
+  const semZeros = n => String(n || "").trim().replace(/^0+/, "");
+  const existente = Object.values(alteracoesCache).find(a => a.tipo_nota === tipo && semZeros(a.numero_nota) === semZeros(numero));
+  if (existente) abrirEdicaoAlt(existente.id);
+}
+async function recarregarVendasAbertas() {
+  if (el("aba-relatorios").classList.contains("hidden")) return;
+  if (!el("rel-view-vendedor").classList.contains("hidden")) await buscarVendasPorVendedor();
+  if (!el("rel-view-dia").classList.contains("hidden")) {
+    await buscarRelatorioDoCache();
+    if (!el("modal-vendas-overlay").classList.contains("hidden") && relPopupFiltroAtual) mostrarPopupVendas(relPopupFiltroAtual);
+  }
 }
 
 // ── Visão "Vendas por vendedor" ───────────────────────────────────────────
