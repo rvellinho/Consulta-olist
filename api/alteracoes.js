@@ -91,8 +91,9 @@ module.exports = async (req, res) => {
 
     // GET — listar todas as alterações
     if (req.method === "GET") {
+      const empresa = String(req.query.empresa || "rampa").toLowerCase();
       const r = await httpsRequest("GET", supaHost,
-        "/rest/v1/alteracoes_relatorio?select=id,tipo_nota,numero_nota,vendedor,data_emissao,observacao,atualizado_em&order=atualizado_em.desc",
+        `/rest/v1/alteracoes_relatorio?empresa=eq.${encodeURIComponent(empresa)}&select=id,tipo_nota,numero_nota,vendedor,data_emissao,observacao,atualizado_em&order=atualizado_em.desc`,
         null,
         supaHeaders
       );
@@ -102,13 +103,15 @@ module.exports = async (req, res) => {
 
     // POST — criar alteração
     if (req.method === "POST") {
-      const { tipo_nota, numero_nota, vendedor, data_emissao, observacao } = parseBody(req.body);
+      const corpo = parseBody(req.body);
+      const { tipo_nota, numero_nota, vendedor, data_emissao, observacao } = corpo;
+      const empresa = String(corpo.empresa || "rampa").toLowerCase();
       if (!TIPOS_VALIDOS.includes(tipo_nota)) return res.status(400).json({ erro: "tipo_nota inválido" });
       if (!numero_nota) return res.status(400).json({ erro: "numero_nota é obrigatório" });
       if (!vendedor && !data_emissao) return res.status(400).json({ erro: "informe vendedor ou data_emissao" });
 
       const payload = JSON.stringify({
-        tipo_nota, numero_nota: String(numero_nota).trim(),
+        empresa, tipo_nota, numero_nota: String(numero_nota).trim(),
         vendedor: normalizarVendedor(vendedor) || null, data_emissao: data_emissao || null, observacao: observacao || null,
       });
       const r = await httpsRequest("POST", supaHost,

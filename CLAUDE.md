@@ -123,8 +123,9 @@ toda a stack:
   sincronizado) e a aba Estoque funciona de fato pra ela desde 2026-11-19 — Clientes e
   Importar continuam escondidos quando `empresaAtual !== "rampa"` (código já aceita
   `empresa=tf` nesses endpoints, só não foi habilitado na UI porque essas funções ainda não
-  foram pensadas/testadas pra TF). Relatórios/lançamentos continuam Rampa-only de propósito
-  (ver decisão do usuário — cross-empresa fica pra depois).
+  foram pensadas/testadas pra TF). A aba Relatórios (Venda x Dia, Vendas por Carteira,
+  Alterações, Atualizar dados) funciona pras duas desde 2026-12-11 — ver "Relatórios de venda
+  pra TF"; só "Contatos e Propostas" continua Rampa-only (carteiras da Rampa).
 - **Adicionar uma empresa nova**: criar a entrada em `EMPRESAS` (`api/_lib/empresas.js`),
   as env vars `OLIST_TOKEN_<X>`/`OLIST_CLIENT_ID_<X>`/`OLIST_CLIENT_SECRET_<X>`, rodar o fluxo
   OAuth uma vez (via `api/callback.js?state=<x>`) pra gerar o primeiro refresh token, e
@@ -3065,7 +3066,33 @@ Três pedidos do Rafael, entregues juntos:
     fora do repo, detalhe nota a nota no ritmo normal de 2s).
   - Nome fantasia: `acao=cache` cruza `cliente_cnpj` com o espelho `olist_contatos` (Supabase) e
     devolve `cliente_fantasia` (+ `cliente_codigo` quando a nota não trouxe) — sem Olist.
-- Tudo isso é Rampa-only, como o resto da aba Relatórios.
+- Liberado pra TF no mesmo dia — ver a seção seguinte.
+
+### Relatórios de venda pra TF (2026-12-11)
+Pedido do Rafael: os mesmos relatórios de venda da Rampa pra TF, com o menu Relatórios habilitado.
+- **Carteira = vendedor na TF.** O DE-PARA vendedor→carteira (`vendedor_responsavel`) é só da
+  Rampa: `buscarMapeamentoResponsavel(empresa)` devolve vazio pra qualquer outra empresa, então
+  `resolverResponsavel` cai no próprio vendedor. Na tela, `segmentosRelatorio()` só devolve os
+  segmentos (CORPORATIVO/CONCRETO/OUTROS) na Rampa; na TF as colunas do Venda x Dia são os
+  vendedores em ordem alfabética, num grupo "VENDEDORES".
+- **`alteracoes_relatorio` ganhou a coluna `empresa`** (migration 2026-12-11, default `'rampa'` —
+  as 7 alterações existentes ficaram na Rampa) e a chave única passou de `(tipo_nota, numero_nota)`
+  pra `(empresa, tipo_nota, numero_nota)`. **Bug latente que isso fecha**: `buscarAlteracoes` não
+  filtrava empresa, então o cron da TF aplicava correções da Rampa a uma nota da TF com o mesmo
+  número (nunca aconteceu na prática, mas os números de serviço já se cruzam). Todo chamador agora
+  passa `empresa`. **Outro bug achado junto**: o `CHECK` de `tipo_nota` só aceitava
+  produto/servico/devolucao — alteração de representação/águia (que a tela oferece desde sempre)
+  dava erro ao salvar; o `CHECK` agora aceita os 5 tipos.
+- **Tela**: menu Relatórios visível pra TF (`aplicarVisibilidadeAbas`), "Contatos e Propostas"
+  escondido fora da Rampa; toda chamada da aba (`acao=cache`, fluxo "Atualizar dados", Alterações,
+  lista de vendedores, código do cliente) passa `empresa=${empresaAtual}`.
+- **Dado da TF**: `relatorio_cache` da TF já era alimentado pelo cron desde a generalização do
+  financeiro (2026-11-24). Código do cliente fica vazio — a TF não tem código cadastrado em nenhum
+  contato na Olist (conferido: 146 clientes de nov/2026, todos no espelho, 0 com código); fantasia
+  quase sempre vazio também (131 dos 146 são pessoa física). Número do pedido das notas antigas da
+  TF preenchido pelo mesmo backfill da Rampa, rodado em 2026-12-11.
+- Conferido (nov/2026, TF): 94 valores clicáveis batem com os popups; Vendas por Carteira soma
+  R$ 77.785,72, igual ao Total Geral do Venda x Dia. Rampa conferida sem mudança (R$ 526.207,93).
 
 ---
 

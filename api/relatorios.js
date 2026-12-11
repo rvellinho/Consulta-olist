@@ -105,9 +105,9 @@ async function buscarContatosPorCnpj(supaHost, empresa, cnpjs) {
   return mapa;
 }
 
-async function coletarProdutosSync(tokenV2, dataInicial, dataFinal, cacheados) {
+async function coletarProdutosSync(tokenV2, dataInicial, dataFinal, cacheados, empresa) {
   const notas = await buscarTodasNotas(tokenV2, "S", dataInicial, dataFinal);
-  const alteracoes = await buscarAlteracoes("produto");
+  const alteracoes = await buscarAlteracoes("produto", empresa);
   const isoLimiteRebusca = paraIso(somarDiasBR(hojeBR(), -DIAS_REBUSCA_DETALHE));
   const resultado = [];
   try {
@@ -163,9 +163,9 @@ async function coletarProdutosSync(tokenV2, dataInicial, dataFinal, cacheados) {
   return resultado;
 }
 
-async function coletarDevolucoesSync(tokenV2, dataInicial, dataFinal) {
+async function coletarDevolucoesSync(tokenV2, dataInicial, dataFinal, empresa) {
   const entradas = await buscarTodasNotas(tokenV2, "E", dataInicial, dataFinal);
-  const alteracoes = await buscarAlteracoes("devolucao");
+  const alteracoes = await buscarAlteracoes("devolucao", empresa);
   const resultado = [];
   for (const entrada of entradas) {
     await sleep(PACE_MS);
@@ -198,9 +198,9 @@ async function coletarDevolucoesSync(tokenV2, dataInicial, dataFinal) {
   return resultado;
 }
 
-async function coletarServicosSync(tokenV2, dataInicial, dataFinal) {
+async function coletarServicosSync(tokenV2, dataInicial, dataFinal, empresa) {
   const notas = await buscarTodasNotasServico(tokenV2, dataInicial, dataFinal);
-  const alteracoes = await buscarAlteracoes("servico");
+  const alteracoes = await buscarAlteracoes("servico", empresa);
   const resultado = [];
   for (const n of notas) {
     await sleep(PACE_MS);
@@ -221,7 +221,7 @@ async function coletarServicosSync(tokenV2, dataInicial, dataFinal) {
   return resultado;
 }
 
-async function coletarPedidosMarcadosSync(tokenV2, marcador, margemDias, dataInicial, dataFinal, tipoAlteracao) {
+async function coletarPedidosMarcadosSync(tokenV2, marcador, margemDias, dataInicial, dataFinal, tipoAlteracao, empresa) {
   const inicioBuscado = somarDiasBR(dataInicial, -margemDias);
   const fimBuscado = somarDiasBR(dataFinal, margemDias);
   const pedidos = await buscarTodosPedidos(tokenV2, "faturado", marcador, inicioBuscado, fimBuscado);
@@ -233,7 +233,7 @@ async function coletarPedidosMarcadosSync(tokenV2, marcador, margemDias, dataIni
     return dp && dp >= inicioPeriodo && dp <= fimPeriodo;
   });
 
-  const alteracoes = await buscarAlteracoes(tipoAlteracao);
+  const alteracoes = await buscarAlteracoes(tipoAlteracao, empresa);
   const resultado = [];
   for (const p of noPeriodo) {
     await sleep(PACE_MS);
@@ -353,11 +353,11 @@ async function executarSyncDiario(req, res) {
       // QUALQUER um (ex: rate-limit no meio da coleta de serviços) descartava os outros 4
       // que já tinham sido coletados com sucesso na mesma chamada.
       const tiposParaColetar = [
-        ["produto", async () => anexarCodigoClienteSync(tokenV2, await coletarProdutosSync(tokenV2, dataInicial, dataFinal, await buscarCacheProdutoPorId(empresa, dataInicial, dataFinal)))],
-        ["aguia", async () => anexarCodigoClienteSync(tokenV2, await coletarPedidosMarcadosSync(tokenV2, MARCADOR_AGUIA, MARGEM_DIAS_AGUIA, dataInicial, dataFinal, "aguia"))],
-        ["devolucao", async () => anexarCodigoClienteSync(tokenV2, await coletarDevolucoesSync(tokenV2, dataInicial, dataFinal))],
-        ["servico", async () => anexarCodigoClienteSync(tokenV2, await coletarServicosSync(tokenV2, dataInicial, dataFinal))],
-        ["representacao", async () => anexarCodigoClienteSync(tokenV2, await coletarPedidosMarcadosSync(tokenV2, MARCADOR_REPRESENTACAO, MARGEM_DIAS_REPRESENTACAO, dataInicial, dataFinal, "representacao"))],
+        ["produto", async () => anexarCodigoClienteSync(tokenV2, await coletarProdutosSync(tokenV2, dataInicial, dataFinal, await buscarCacheProdutoPorId(empresa, dataInicial, dataFinal), empresa))],
+        ["aguia", async () => anexarCodigoClienteSync(tokenV2, await coletarPedidosMarcadosSync(tokenV2, MARCADOR_AGUIA, MARGEM_DIAS_AGUIA, dataInicial, dataFinal, "aguia", empresa))],
+        ["devolucao", async () => anexarCodigoClienteSync(tokenV2, await coletarDevolucoesSync(tokenV2, dataInicial, dataFinal, empresa))],
+        ["servico", async () => anexarCodigoClienteSync(tokenV2, await coletarServicosSync(tokenV2, dataInicial, dataFinal, empresa))],
+        ["representacao", async () => anexarCodigoClienteSync(tokenV2, await coletarPedidosMarcadosSync(tokenV2, MARCADOR_REPRESENTACAO, MARGEM_DIAS_REPRESENTACAO, dataInicial, dataFinal, "representacao", empresa))],
       ];
       for (const [tipo, coletar] of tiposParaColetar) {
         etapaAtual = `coleta de ${tipo}`;
@@ -451,7 +451,7 @@ module.exports = async (req, res) => {
     if (acao === "vendas") {
       if (!dataInicial || !dataFinal) return res.status(400).json({ erro: "dataInicial e dataFinal obrigatórios" });
       const notas = await buscarTodasNotas(tokenV2, "S", dataInicial, dataFinal);
-      const alteracoes = await buscarAlteracoes("produto");
+      const alteracoes = await buscarAlteracoes("produto", empresa);
       return res.status(200).json({
         notas: notas.map(n => {
           const alt = alteracoes[normalizarNumero(n.numero)];
@@ -495,7 +495,7 @@ module.exports = async (req, res) => {
     if (acao === "servicos") {
       if (!dataInicial || !dataFinal) return res.status(400).json({ erro: "dataInicial e dataFinal obrigatórios" });
       const notas = await buscarTodasNotasServico(tokenV2, dataInicial, dataFinal);
-      const alteracoes = await buscarAlteracoes("servico");
+      const alteracoes = await buscarAlteracoes("servico", empresa);
       return res.status(200).json({
         notas: notas.map(n => {
           const alt = alteracoes[normalizarNumero(n.numero)];
@@ -540,7 +540,7 @@ module.exports = async (req, res) => {
         return dp && dp >= inicioPeriodo && dp <= fimPeriodo;
       });
 
-      const alteracoes = await buscarAlteracoes("representacao");
+      const alteracoes = await buscarAlteracoes("representacao", empresa);
       return res.status(200).json({
         notas: noPeriodo.map(p => {
           const alt = alteracoes[normalizarNumero(p.numero)];
@@ -584,7 +584,7 @@ module.exports = async (req, res) => {
         return dp && dp >= inicioPeriodo && dp <= fimPeriodo;
       });
 
-      const alteracoes = await buscarAlteracoes("aguia");
+      const alteracoes = await buscarAlteracoes("aguia", empresa);
       return res.status(200).json({
         notas: noPeriodo.map(p => {
           const alt = alteracoes[normalizarNumero(p.numero)];
@@ -627,7 +627,7 @@ module.exports = async (req, res) => {
           await sleep(400);
           vendedor = await buscarVendedorDaNotaOrigem(tokenV2, referencia);
         }
-        const alteracoes = await buscarAlteracoes("devolucao");
+        const alteracoes = await buscarAlteracoes("devolucao", empresa);
         const alt = alteracoes[normalizarNumero(nota.numero)];
         if (alt?.vendedor) vendedor = alt.vendedor;
       }
@@ -667,8 +667,8 @@ module.exports = async (req, res) => {
       const tiposPresentes = [...new Set((Array.isArray(linhasBrutas) ? linhasBrutas : []).map(l => l.tipo))];
       const mapaAlteracoesPorTipo = {};
       const [_, mapeamentoResponsavel] = await Promise.all([
-        Promise.all(tiposPresentes.map(async tipo => { mapaAlteracoesPorTipo[tipo] = await buscarAlteracoes(tipo); })),
-        buscarMapeamentoResponsavel(),
+        Promise.all(tiposPresentes.map(async tipo => { mapaAlteracoesPorTipo[tipo] = await buscarAlteracoes(tipo, empresa); })),
+        buscarMapeamentoResponsavel(empresa),
       ]);
 
       // Nome fantasia (e código, quando a nota não trouxe) vem do espelho de

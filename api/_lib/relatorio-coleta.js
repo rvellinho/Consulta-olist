@@ -196,7 +196,12 @@ function hojeBR() {
 // específico (ex: "representacao") tem prioridade só pra esse tipo de nota —
 // é o caso da Patrícia Curvello, que é "CARTEIRA 5 (C/M)" nas vendas normais
 // mas "CARTEIRA 5" nas vendas de representação.
-async function buscarMapeamentoResponsavel() {
+// DE-PARA vendedor→carteira (tabela vendedor_responsavel) é só da Rampa. Nas
+// outras empresas não existe carteira: carteira = o próprio vendedor (decisão
+// do Rafael, 2026-12-11) — mapeamento vazio faz resolverResponsavel devolver
+// o vendedor.
+async function buscarMapeamentoResponsavel(empresa = "rampa") {
+  if (empresa !== "rampa") return [];
   const supaHost = SUPABASE_URL.replace("https://", "");
   const r = await httpsRequest("GET", supaHost,
     "/rest/v1/vendedor_responsavel?select=vendedor,tipo,responsavel",
@@ -214,10 +219,12 @@ function resolverResponsavel(mapeamento, vendedor, tipo) {
 }
 
 // ── Correções manuais (tela de Alterações) ───────────────────────────────
-async function buscarAlteracoes(tipoNota) {
+// Correções são por empresa (coluna empresa desde 2026-12-11) — número de nota
+// pode repetir entre Rampa e TF.
+async function buscarAlteracoes(tipoNota, empresa = "rampa") {
   const supaHost = SUPABASE_URL.replace("https://", "");
   const r = await httpsRequest("GET", supaHost,
-    `/rest/v1/alteracoes_relatorio?tipo_nota=eq.${tipoNota}&select=numero_nota,vendedor,data_emissao,observacao`,
+    `/rest/v1/alteracoes_relatorio?tipo_nota=eq.${tipoNota}&empresa=eq.${empresa}&select=numero_nota,vendedor,data_emissao,observacao`,
     null, supaHeaders);
   const data = parseJSON(r.text);
   const mapa = {};
@@ -429,7 +436,7 @@ async function salvarNoCache(empresa, tipo, dataInicial, dataFinal, linhas, opco
   // Uma falha em qualquer ponto deixa, no máximo, dado velho a mais — nunca buraco.
   const unicas = [...new Map(linhas.map(l => [String(l.numero), l])).values()];
   if (unicas.length > 0) {
-    const mapeamento = await buscarMapeamentoResponsavel();
+    const mapeamento = await buscarMapeamentoResponsavel(empresa);
     // numero_pedido só vai no payload quando a coleta sabe dele — numa gravação
     // que não traz esse campo (ex: fluxo manual da tela) a coluna fica de fora e
     // o valor já salvo é preservado (merge-duplicates só mexe nas colunas enviadas).
@@ -605,7 +612,7 @@ async function removerDoCachePorId(empresa, tipo, ids) {
 // salvarNoCache, pra ficar idêntico a uma linha salva pelo caminho normal.
 async function upsertCacheLinha(empresa, tipo, linha) {
   const supaHost = SUPABASE_URL.replace("https://", "");
-  const mapeamento = await buscarMapeamentoResponsavel();
+  const mapeamento = await buscarMapeamentoResponsavel(empresa);
   const payload = JSON.stringify({
     tipo, empresa,
     numero_nota: String(linha.numero),
@@ -648,7 +655,7 @@ async function revalidarNotas(tokenV2, empresa, tipoCache, tipoNotaOlist, dataIn
   const idsFicticios = idsCache.filter(id => !idsValidos.has(String(id)));
   await removerDoCachePorId(empresa, tipoCache, idsFicticios);
 
-  const alteracoes = await buscarAlteracoes(tipoCache);
+  const alteracoes = await buscarAlteracoes(tipoCache, empresa);
 
   // Trava contra correção manual presa: a Olist não deixa editar o vendedor
   // de uma NF já emitida (achado ao vivo, 2026-12-02 — notas 013631/013714
@@ -663,7 +670,7 @@ async function revalidarNotas(tokenV2, empresa, tipoCache, tipoNotaOlist, dataIn
   let corrigidos = 0;
   if (Object.keys(alteracoes).length) {
     const cacheLinhas = await buscarCacheNotasParaCorrecao(empresa, tipoCache, dataInicial, dataFinal);
-    const mapeamento = await buscarMapeamentoResponsavel();
+    const mapeamento = await buscarMapeamentoResponsavel(empresa);
     for (const linha of cacheLinhas) {
       const alt = alteracoes[normalizarNumero(linha.numero_nota)];
       if (!alt) continue;
@@ -741,14 +748,14 @@ async function revalidarNotasServico(tokenV2, empresa, dataInicial, dataFinal) {
   const idsFicticios = idsCache.filter(id => !idsValidos.has(String(id)));
   await removerDoCachePorId(empresa, "servico", idsFicticios);
 
-  const alteracoes = await buscarAlteracoes("servico");
+  const alteracoes = await buscarAlteracoes("servico", empresa);
 
   // Mesma trava de revalidarNotas (ver comentário lá) — correção manual de
   // vendedor cadastrada depois da nota já estar cacheada.
   let corrigidos = 0;
   if (Object.keys(alteracoes).length) {
     const cacheLinhas = await buscarCacheNotasParaCorrecao(empresa, "servico", dataInicial, dataFinal);
-    const mapeamento = await buscarMapeamentoResponsavel();
+    const mapeamento = await buscarMapeamentoResponsavel(empresa);
     for (const linha of cacheLinhas) {
       const alt = alteracoes[normalizarNumero(linha.numero_nota)];
       if (!alt) continue;
@@ -814,7 +821,7 @@ async function revalidarPedidos(tokenV2, empresa, tipoCache, marcador, margemDia
   const idsFicticios = [...cacheMapa.keys()].filter(id => !idsValidos.has(id));
   await removerDoCachePorId(empresa, tipoCache, idsFicticios);
 
-  const alteracoes = await buscarAlteracoes(tipoCache);
+  const alteracoes = await buscarAlteracoes(tipoCache, empresa);
 
   // Trava contra deriva de mês: pedido já cacheado cuja data_prevista mudou
   // na Tiny DEPOIS de já estar salvo (ex: operador corrige uma data prevista
