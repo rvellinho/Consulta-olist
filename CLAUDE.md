@@ -135,6 +135,15 @@ toda a stack:
 
 Single file containing all CSS and JS inline (~1000 lines). No framework, no modules.
 
+- **Layout compacto (2026-12-11, pedido do Rafael, pra caber mais na tela)**: o menu de abas
+  (`.nav-tabs`) fica dentro do cabeçalho, centralizado entre o logo e o seletor de empresa
+  (abaixo de 900px de largura ele desce pra uma linha própria). O app inteiro (`.app`) e todas
+  as janelas (`.overlay > div`) usam `zoom: var(--z)` (90%) — a tela de login não. Como `100vh`
+  dentro de uma área com `zoom` também encolhe, alturas máximas baseadas na tela usam
+  `calc(100vh / var(--z) - Npx)`; janela que já fica dentro de `.app` não leva o zoom de novo
+  (senão ficaria 81%). Espaço acima/abaixo do texto de botões, campos, menus e células de tabela
+  também foi reduzido. Pra mudar o tamanho geral, ajustar só `--z` no `:root`.
+
 - **Auth/session**: login posts to `/api/contatos?login=&senha=`; the returned `usuario`
   (`{id, login, perfil}`) is cached in `sessionStorage` under `"sessao"` and restored on load.
   If the API call throws (e.g. offline), it falls back to a hardcoded `DEMO_USERS` list and a

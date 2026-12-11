@@ -12,6 +12,7 @@
       --ac: #c0001a; --acl: #fdecea; --g: #0e9f6e; --gl: #def7ec;
       --am: #c27803; --aml: #fdf6b2; --red: #e02424; --redl: #fde8e8;
       --mt: #6b7280; --tx: #111827; --tx2: #374151;
+      --z: .9; /* redução geral do app (fontes e espaços) — 2026-12-11 */
       --r: 12px; --sh: 0 1px 3px rgba(0,0,0,.08), 0 4px 16px rgba(0,0,0,.06);
     }
     body { background: var(--bg); color: var(--tx); font-family: 'Inter', sans-serif; min-height: 100vh; }
@@ -25,22 +26,25 @@
     .fg input, .fg textarea, .fg select { width: 100%; border: 1.5px solid var(--br); border-radius: 8px; padding: 10px 14px; font-size: 14px; font-family: 'Inter', sans-serif; color: var(--tx); background: var(--s2); outline: none; transition: border .2s; }
     .fg input:focus, .fg textarea:focus, .fg select:focus { border-color: var(--ac); background: #fff; }
     .fg textarea { resize: vertical; min-height: 80px; font-size: 13px; }
-    .btn-primary { background: var(--ac); color: #fff; border: none; border-radius: 8px; padding: 10px 22px; font-size: 14px; font-weight: 600; font-family: 'Inter', sans-serif; cursor: pointer; transition: opacity .2s; white-space: nowrap; }
+    .btn-primary { background: var(--ac); color: #fff; border: none; border-radius: 8px; padding: 6px 16px; font-size: 14px; font-weight: 600; font-family: 'Inter', sans-serif; cursor: pointer; transition: opacity .2s; white-space: nowrap; }
     .btn-primary:hover:not(:disabled) { opacity: .88; }
     .btn-primary:disabled { opacity: .5; cursor: default; }
     .w100 { width: 100%; margin-bottom: 14px; }
-    .btn-sec { background: var(--s2); border: 1.5px solid var(--br); border-radius: 8px; padding: 9px 18px; font-size: 13px; font-weight: 600; cursor: pointer; color: var(--tx2); transition: all .15s; font-family: 'Inter', sans-serif; }
+    .btn-sec { background: var(--s2); border: 1.5px solid var(--br); border-radius: 8px; padding: 5px 14px; font-size: 13px; font-weight: 600; cursor: pointer; color: var(--tx2); transition: all .15s; font-family: 'Inter', sans-serif; }
     .btn-sec:hover:not(:disabled) { border-color: var(--ac); color: var(--ac); }
     .btn-sec:disabled { opacity: .35; cursor: default; }
-    .btn-danger { background: var(--redl); border: 1.5px solid var(--red); border-radius: 8px; padding: 7px 14px; font-size: 12px; font-weight: 600; cursor: pointer; color: var(--red); transition: all .15s; font-family: 'Inter', sans-serif; }
+    .btn-danger { background: var(--redl); border: 1.5px solid var(--red); border-radius: 8px; padding: 4px 12px; font-size: 12px; font-weight: 600; cursor: pointer; color: var(--red); transition: all .15s; font-family: 'Inter', sans-serif; }
     .btn-danger:hover { background: var(--red); color: #fff; }
     .msg-erro-box { background: var(--redl); color: var(--red); border-radius: 8px; padding: 10px 14px; font-size: 13px; margin-bottom: 14px; }
     .hidden { display: none !important; }
-    .app { max-width: 1200px; margin: 0 auto; padding: 0 16px 40px; }
+    .app { max-width: 1200px; margin: 0 auto; padding: 0 16px 40px; zoom: var(--z); }
     .app.app-wide { max-width: 1600px; }
-    .hdr { display: flex; align-items: center; justify-content: space-between; padding: 14px 0; margin-bottom: 20px; border-bottom: 1px solid var(--br); }
+    /* janelas fora da área do app também em 90%; as que já estão dentro dela herdam (não reduzir 2x) */
+    .overlay > div { zoom: var(--z); }
+    .app .overlay > div { zoom: 1; }
+    .hdr { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 6px 0; margin-bottom: 12px; border-bottom: 1px solid var(--br); }
     .hdr-logo { display: flex; align-items: center; gap: 10px; }
-    .hdr-logo img { height: 36px; object-fit: contain; }
+    .hdr-logo img { height: 30px; object-fit: contain; }
     .badge-demo { background: var(--aml); color: var(--am); border-radius: 6px; padding: 2px 8px; font-size: 11px; font-weight: 700; margin-left: 8px; }
     .hdr-user { display: flex; align-items: center; gap: 12px; }
     .u-info { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }
@@ -49,16 +53,16 @@
     .bp-admin { background: #fdecea; color: var(--ac); }
     .bp-analista { background: var(--gl); color: var(--g); }
     .bp-viz { background: var(--s2); color: var(--mt); border: 1px solid var(--br); }
-    .btn-logout { background: var(--s2); border: 1px solid var(--br); border-radius: 8px; padding: 7px 14px; font-size: 12px; color: var(--mt); cursor: pointer; transition: all .15s; }
+    .btn-logout { background: var(--s2); border: 1px solid var(--br); border-radius: 8px; padding: 4px 12px; font-size: 12px; color: var(--mt); cursor: pointer; transition: all .15s; }
     .btn-logout:hover { border-color: var(--red); color: var(--red); background: var(--redl); }
-    .nav-tabs { display: flex; gap: 4px; margin-bottom: 20px; border-bottom: 2px solid var(--br); }
-    .nav-tab { padding: 10px 18px; font-size: 13px; font-weight: 600; cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -2px; color: var(--mt); transition: all .15s; background: none; border-top: none; border-left: none; border-right: none; font-family: 'Inter', sans-serif; }
+    .nav-tabs { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px; flex: 1; }
+    .nav-tab { padding: 6px 12px; font-size: 13px; font-weight: 600; cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -2px; color: var(--mt); transition: all .15s; background: none; border-top: none; border-left: none; border-right: none; font-family: 'Inter', sans-serif; }
     .nav-tab:hover { color: var(--ac); }
     .nav-tab.active { color: var(--ac); border-bottom-color: var(--ac); }
     .nav-tab-drop { position: relative; }
     .nav-tab-drop.active > .nav-tab { color: var(--ac); border-bottom-color: var(--ac); }
     .drop-menu { position: absolute; top: calc(100% + 4px); left: 0; background: #fff; border: 1px solid var(--br); border-radius: 10px; box-shadow: var(--sh); min-width: 240px; padding: 6px; z-index: 50; }
-    .drop-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; text-align: left; padding: 9px 12px; font-size: 13px; font-weight: 600; color: var(--tx2); background: none; border: none; border-radius: 7px; cursor: pointer; font-family: 'Inter', sans-serif; transition: background .12s; }
+    .drop-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; text-align: left; padding: 6px 12px; font-size: 13px; font-weight: 600; color: var(--tx2); background: none; border: none; border-radius: 7px; cursor: pointer; font-family: 'Inter', sans-serif; transition: background .12s; }
     .drop-item:hover { background: var(--s2); color: var(--ac); }
     .drop-item:disabled { opacity: .5; cursor: default; pointer-events: none; }
     .drop-sub { position: relative; }
@@ -67,16 +71,16 @@
     .search-bar { display: flex; gap: 10px; margin-bottom: 14px; }
     .search-wrap { flex: 1; position: relative; }
     .si { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--mt); }
-    .search-wrap input { width: 100%; border: 1.5px solid var(--br); border-radius: 8px; padding: 10px 14px 10px 38px; font-size: 14px; font-family: 'Inter', sans-serif; color: var(--tx); background: #fff; outline: none; transition: border .2s; }
+    .search-wrap input { width: 100%; border: 1.5px solid var(--br); border-radius: 8px; padding: 6px 14px 6px 38px; font-size: 14px; font-family: 'Inter', sans-serif; color: var(--tx); background: #fff; outline: none; transition: border .2s; }
     .search-wrap input:focus { border-color: var(--ac); }
     .aviso { background: var(--aml); color: var(--am); border-radius: 8px; padding: 10px 14px; font-size: 12px; margin-bottom: 12px; border: 1px solid #fcd34d; line-height: 1.5; }
     .table-wrap { background: #fff; border-radius: var(--r); border: 1px solid var(--br); overflow: hidden; box-shadow: var(--sh); }
     table { width: 100%; border-collapse: collapse; }
-    thead th { background: var(--s2); padding: 11px 15px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .6px; color: var(--mt); text-align: left; border-bottom: 1px solid var(--br); }
+    thead th { background: var(--s2); padding: 6px 12px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .6px; color: var(--mt); text-align: left; border-bottom: 1px solid var(--br); }
     tbody tr { border-bottom: 1px solid var(--br); cursor: pointer; transition: background .12s; }
     tbody tr:last-child { border-bottom: none; }
     tbody tr:hover { background: var(--acl); }
-    tbody td { padding: 12px 15px; font-size: 14px; vertical-align: middle; }
+    tbody td { padding: 5px 12px; font-size: 14px; vertical-align: middle; }
     .td-cod { font-size: 11px; color: var(--mt); font-family: 'Inter', sans-serif; }
     .td-cli { display: flex; align-items: center; gap: 10px; }
     .av { width: 32px; height: 32px; border-radius: 8px; background: linear-gradient(135deg, #c0001a, #7a0010); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; font-family: 'Inter', sans-serif; flex-shrink: 0; }
@@ -106,12 +110,12 @@
     .c-cnpj { font-size: 10px; font-weight: 600; color: var(--mt); background: var(--s2); border-radius: 4px; padding: 2px 6px; border: 1px solid var(--br); }
     .close-btn { background: var(--s2); border: 1px solid var(--br); border-radius: 8px; width: 30px; height: 30px; cursor: pointer; font-size: 13px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; transition: all .15s; }
     .close-btn:hover { background: var(--redl); color: var(--red); border-color: var(--red); }
-    .modal-body { padding: 16px 20px; max-height: calc(100vh - 220px); overflow-y: auto; }
+    .modal-body { padding: 12px 18px; max-height: calc(100vh / var(--z) - 200px); overflow-y: auto; }
     .modal-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px; }
     .modal-row-full { margin-bottom: 12px; }
     .sec-title { font-size: 10px; font-weight: 700; color: var(--mt); text-transform: uppercase; letter-spacing: .6px; margin-bottom: 10px; padding-bottom: 6px; border-bottom: 1px solid var(--br); }
     .fg-sm label { display: block; font-size: 10px; font-weight: 600; color: var(--mt); margin-bottom: 4px; text-transform: uppercase; letter-spacing: .4px; }
-    .fg-sm input, .fg-sm select { width: 100%; border: 1.5px solid var(--br); border-radius: 7px; padding: 8px 11px; font-size: 14px; font-family: 'Inter', sans-serif; font-weight: 600; color: var(--ac); background: var(--s2); outline: none; transition: border .2s; }
+    .fg-sm input, .fg-sm select { width: 100%; border: 1.5px solid var(--br); border-radius: 7px; padding: 5px 10px; font-size: 14px; font-family: 'Inter', sans-serif; font-weight: 600; color: var(--ac); background: var(--s2); outline: none; transition: border .2s; }
     .fg-sm input:focus, .fg-sm select:focus { border-color: var(--ac); background: #fff; }
     .fg-sm input[type="date"], .fg-sm input[type="password"], .fg-sm input[type="text"] { font-size: 13px; font-weight: 400; color: var(--tx); }
     .fg-sm textarea { width: 100%; border: 1.5px solid var(--br); border-radius: 7px; padding: 8px 11px; font-size: 13px; font-family: 'Inter', sans-serif; color: var(--tx); background: var(--s2); outline: none; transition: border .2s; resize: none; }
@@ -168,6 +172,11 @@
     .usr-actions { display: flex; gap: 8px; align-items: center; }
     .tag-inativo { background: var(--s2); color: var(--mt); border-radius: 6px; padding: 2px 8px; font-size: 11px; border: 1px solid var(--br); }
 
+    /* tela estreita: menu desce pra uma linha própria abaixo do logo/empresa */
+    @media (max-width: 900px) {
+      .hdr { flex-wrap: wrap; }
+      .hdr > .nav-tabs { order: 3; flex-basis: 100%; }
+    }
     @media (max-width: 640px) {
       .td-rz, #tabela thead th:nth-child(3), #tabela tbody td:nth-child(3),
       .td-cnpj, #tabela thead th:nth-child(4), #tabela tbody td:nth-child(4) { display: none; }
@@ -205,6 +214,42 @@
       <img src="/RAMPA com transparencia.png" alt="Rampa" />
       <span id="badge-demo" class="badge-demo hidden">DEMO</span>
     </div>
+    <!-- ABAS (dentro do cabeçalho, centralizadas — 2026-12-11) -->
+    <div class="nav-tabs">
+      <button class="nav-tab active" id="tab-clientes" onclick="mudarAba('clientes')">👥 Clientes</button>
+      <button class="nav-tab hidden" id="tab-estoque" onclick="mudarAba('estoque')">📦 Estoque</button>
+      <div class="nav-tab-drop hidden" id="tab-configuracoes">
+        <button class="nav-tab" type="button" onclick="toggleDropConfiguracoes(event)">⚙️ Configurações ▾</button>
+        <div class="drop-menu hidden" id="drop-configuracoes-menu">
+          <button class="drop-item" type="button" onclick="acaoUsuariosMenu()">👥 Usuários</button>
+          <button class="drop-item" type="button" id="drop-item-importar" onclick="acaoImportarMenu()">📥 Importar</button>
+        </div>
+      </div>
+      <div class="nav-tab-drop hidden" id="tab-relatorios">
+        <button class="nav-tab" type="button" onclick="toggleDropRelatorios(event)">📊 Relatórios ▾</button>
+        <div class="drop-menu hidden" id="drop-relatorios-menu">
+          <div class="drop-item drop-sub" onclick="toggleDropLancamentos(event)">
+            <span>📁 Lançamentos</span><span class="drop-arrow">▸</span>
+            <div class="drop-menu drop-flyout hidden" id="drop-lancamentos-menu">
+              <button class="drop-item" type="button" id="btn-atualizar-olist" onclick="acaoAtualizarOlistMenu()">🔄 Atualizar dados (Olist)</button>
+              <button class="drop-item" type="button" onclick="acaoAlteracoesMenu()">🔧 Alterações</button>
+              <button class="drop-item" type="button" id="drop-item-contatos-propostas" onclick="acaoContatosPropostasMenu()">📞 Contatos e Propostas</button>
+            </div>
+          </div>
+          <button class="drop-item" type="button" onclick="acaoRelatorioVendaDiaMenu()">📈 Relatório Venda x Dia</button>
+          <button class="drop-item" type="button" onclick="acaoRelatorioVendedorMenu()">👤 Relatório Vendas por Carteira</button>
+        </div>
+      </div>
+      <div class="nav-tab-drop hidden" id="tab-financeiro">
+        <button class="nav-tab" type="button" onclick="toggleDropFinanceiro(event)">💰 Financeiro ▾</button>
+        <div class="drop-menu hidden" id="drop-financeiro-menu">
+          <button class="drop-item" type="button" onclick="acaoDreMenu()">📊 DRE</button>
+          <button class="drop-item" type="button" onclick="acaoImpostosMenu()">🧾 Impostos<span id="badge-impostos-menu" class="hidden"></span></button>
+          <button class="drop-item" type="button" onclick="acaoCmvParaleloMenu()">📦 Conferência CMV</button>
+          <button class="drop-item" type="button" onclick="acaoAnaliseVendedorMenu()">📊 Análise Complementar</button>
+        </div>
+      </div>
+    </div>
     <div class="hdr-user">
       <div id="empresa-switch-wrap" class="hidden" style="position:relative;">
         <button type="button" onclick="toggleEmpresaSwitch(event)" id="btn-empresa-switch" style="border:1.5px solid var(--br);border-radius:8px;padding:6px 10px;font-size:12px;font-family:Inter,sans-serif;background:#fff;cursor:pointer;white-space:nowrap;">
@@ -219,43 +264,6 @@
       <button class="btn-logout" onclick="fazerLogout()">⎋ Sair</button>
     </div>
   </header>
-
-  <!-- ABAS -->
-  <div class="nav-tabs">
-    <button class="nav-tab active" id="tab-clientes" onclick="mudarAba('clientes')">👥 Clientes</button>
-    <button class="nav-tab hidden" id="tab-estoque" onclick="mudarAba('estoque')">📦 Estoque</button>
-    <div class="nav-tab-drop hidden" id="tab-configuracoes">
-      <button class="nav-tab" type="button" onclick="toggleDropConfiguracoes(event)">⚙️ Configurações ▾</button>
-      <div class="drop-menu hidden" id="drop-configuracoes-menu">
-        <button class="drop-item" type="button" onclick="acaoUsuariosMenu()">👥 Usuários</button>
-        <button class="drop-item" type="button" id="drop-item-importar" onclick="acaoImportarMenu()">📥 Importar</button>
-      </div>
-    </div>
-    <div class="nav-tab-drop hidden" id="tab-relatorios">
-      <button class="nav-tab" type="button" onclick="toggleDropRelatorios(event)">📊 Relatórios ▾</button>
-      <div class="drop-menu hidden" id="drop-relatorios-menu">
-        <div class="drop-item drop-sub" onclick="toggleDropLancamentos(event)">
-          <span>📁 Lançamentos</span><span class="drop-arrow">▸</span>
-          <div class="drop-menu drop-flyout hidden" id="drop-lancamentos-menu">
-            <button class="drop-item" type="button" id="btn-atualizar-olist" onclick="acaoAtualizarOlistMenu()">🔄 Atualizar dados (Olist)</button>
-            <button class="drop-item" type="button" onclick="acaoAlteracoesMenu()">🔧 Alterações</button>
-            <button class="drop-item" type="button" id="drop-item-contatos-propostas" onclick="acaoContatosPropostasMenu()">📞 Contatos e Propostas</button>
-          </div>
-        </div>
-        <button class="drop-item" type="button" onclick="acaoRelatorioVendaDiaMenu()">📈 Relatório Venda x Dia</button>
-        <button class="drop-item" type="button" onclick="acaoRelatorioVendedorMenu()">👤 Relatório Vendas por Carteira</button>
-      </div>
-    </div>
-    <div class="nav-tab-drop hidden" id="tab-financeiro">
-      <button class="nav-tab" type="button" onclick="toggleDropFinanceiro(event)">💰 Financeiro ▾</button>
-      <div class="drop-menu hidden" id="drop-financeiro-menu">
-        <button class="drop-item" type="button" onclick="acaoDreMenu()">📊 DRE</button>
-        <button class="drop-item" type="button" onclick="acaoImpostosMenu()">🧾 Impostos<span id="badge-impostos-menu" class="hidden"></span></button>
-        <button class="drop-item" type="button" onclick="acaoCmvParaleloMenu()">📦 Conferência CMV</button>
-        <button class="drop-item" type="button" onclick="acaoAnaliseVendedorMenu()">📊 Análise Complementar</button>
-      </div>
-    </div>
-  </div>
 
   <!-- ABA CLIENTES -->
   <div id="aba-clientes">
@@ -307,10 +315,10 @@
           <table style="width:100%;border-collapse:collapse;font-size:13px;">
             <thead>
               <tr style="background:var(--s2);">
-                <th style="padding:8px 12px;text-align:left;font-size:11px;color:var(--mt);text-transform:uppercase;">CNPJ</th>
-                <th style="padding:8px 12px;text-align:left;font-size:11px;color:var(--mt);text-transform:uppercase;">Limite</th>
-                <th style="padding:8px 12px;text-align:left;font-size:11px;color:var(--mt);text-transform:uppercase;">Data Análise</th>
-                <th style="padding:8px 12px;text-align:left;font-size:11px;color:var(--mt);text-transform:uppercase;">Anotações</th>
+                <th style="padding:5px 12px;text-align:left;font-size:11px;color:var(--mt);text-transform:uppercase;">CNPJ</th>
+                <th style="padding:5px 12px;text-align:left;font-size:11px;color:var(--mt);text-transform:uppercase;">Limite</th>
+                <th style="padding:5px 12px;text-align:left;font-size:11px;color:var(--mt);text-transform:uppercase;">Data Análise</th>
+                <th style="padding:5px 12px;text-align:left;font-size:11px;color:var(--mt);text-transform:uppercase;">Anotações</th>
               </tr>
             </thead>
             <tbody id="preview-tbody"></tbody>
@@ -329,10 +337,10 @@
           <table style="width:100%;border-collapse:collapse;font-size:13px;">
             <thead>
               <tr style="background:var(--s2);">
-                <th style="padding:8px 12px;text-align:left;font-size:11px;color:var(--mt);text-transform:uppercase;">CNPJ</th>
-                <th style="padding:8px 12px;text-align:left;font-size:11px;color:var(--mt);text-transform:uppercase;">Cliente</th>
-                <th style="padding:8px 12px;text-align:left;font-size:11px;color:var(--mt);text-transform:uppercase;">Status</th>
-                <th style="padding:8px 12px;text-align:left;font-size:11px;color:var(--mt);text-transform:uppercase;">Detalhe</th>
+                <th style="padding:5px 12px;text-align:left;font-size:11px;color:var(--mt);text-transform:uppercase;">CNPJ</th>
+                <th style="padding:5px 12px;text-align:left;font-size:11px;color:var(--mt);text-transform:uppercase;">Cliente</th>
+                <th style="padding:5px 12px;text-align:left;font-size:11px;color:var(--mt);text-transform:uppercase;">Status</th>
+                <th style="padding:5px 12px;text-align:left;font-size:11px;color:var(--mt);text-transform:uppercase;">Detalhe</th>
               </tr>
             </thead>
             <tbody id="resultado-tbody"></tbody>
@@ -354,24 +362,24 @@
     </div>
     <!-- Filtros -->
     <div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:12px;align-items:center;">
-      <input id="est-busca" placeholder="🔍 Buscar produto ou SKU..." oninput="filtrarEstoque()" style="border:1.5px solid var(--br);border-radius:8px;padding:8px 12px;font-size:13px;font-family:Inter,sans-serif;outline:none;min-width:200px;flex:1;" />
+      <input id="est-busca" placeholder="🔍 Buscar produto ou SKU..." oninput="filtrarEstoque()" style="border:1.5px solid var(--br);border-radius:8px;padding:5px 12px;font-size:13px;font-family:Inter,sans-serif;outline:none;min-width:200px;flex:1;" />
       <div class="ms-filtro" style="position:relative;">
-        <button type="button" onclick="toggleMultiSelectEstoque('categoria')" style="border:1.5px solid var(--br);border-radius:8px;padding:8px 12px;font-size:13px;font-family:Inter,sans-serif;outline:none;background:#fff;cursor:pointer;white-space:nowrap;">
+        <button type="button" onclick="toggleMultiSelectEstoque('categoria')" style="border:1.5px solid var(--br);border-radius:8px;padding:5px 12px;font-size:13px;font-family:Inter,sans-serif;outline:none;background:#fff;cursor:pointer;white-space:nowrap;">
           Categoria: <span id="ms-categoria-label" style="color:var(--mt);">todas</span> ▾
         </button>
         <div id="ms-categoria-painel" class="hidden" style="position:absolute;top:calc(100% + 4px);left:0;z-index:30;background:#fff;border:1px solid var(--br);border-radius:8px;box-shadow:var(--sh);min-width:220px;max-height:280px;overflow-y:auto;padding:6px;"></div>
       </div>
       <div class="ms-filtro" style="position:relative;">
-        <button type="button" onclick="toggleMultiSelectEstoque('fornecedor')" style="border:1.5px solid var(--br);border-radius:8px;padding:8px 12px;font-size:13px;font-family:Inter,sans-serif;outline:none;background:#fff;cursor:pointer;white-space:nowrap;">
+        <button type="button" onclick="toggleMultiSelectEstoque('fornecedor')" style="border:1.5px solid var(--br);border-radius:8px;padding:5px 12px;font-size:13px;font-family:Inter,sans-serif;outline:none;background:#fff;cursor:pointer;white-space:nowrap;">
           Fornecedor: <span id="ms-fornecedor-label" style="color:var(--mt);">todos</span> ▾
         </button>
         <div id="ms-fornecedor-painel" class="hidden" style="position:absolute;top:calc(100% + 4px);left:0;z-index:30;background:#fff;border:1px solid var(--br);border-radius:8px;box-shadow:var(--sh);min-width:220px;max-height:280px;overflow-y:auto;padding:6px;"></div>
       </div>
-      <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;white-space:nowrap;padding:8px 12px;border:1.5px solid var(--br);border-radius:8px;background:#fff;">
+      <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;white-space:nowrap;padding:5px 12px;border:1.5px solid var(--br);border-radius:8px;background:#fff;">
         <input type="checkbox" id="est-agrupar" onchange="filtrarEstoque()" style="width:14px;height:14px;accent-color:var(--ac);" />
         Agrupar produtos iguais
       </label>
-      <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;white-space:nowrap;padding:8px 12px;border:1.5px solid var(--br);border-radius:8px;background:#fff;">
+      <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;white-space:nowrap;padding:5px 12px;border:1.5px solid var(--br);border-radius:8px;background:#fff;">
         <input type="checkbox" id="est-inativos" onchange="carregarEstoque()" style="width:14px;height:14px;accent-color:var(--ac);" />
         Mostrar inativos
       </label>
@@ -426,7 +434,7 @@
       <!-- Largura do próprio conteúdo, centralizada (não estica pra tela toda);
            em tela estreita a rolagem horizontal continua funcionando. -->
       <div style="border:1px solid var(--br);border-radius:var(--r);overflow:hidden;box-shadow:var(--sh);width:fit-content;max-width:100%;margin:0 auto;">
-        <div style="overflow:auto;max-height:calc(100vh - 250px);">
+        <div style="overflow:auto;max-height:calc(100vh / var(--z) - 200px);">
           <table id="tabela-relatorios" style="width:auto;border-collapse:collapse;min-width:600px;">
             <thead id="thead-relatorios" style="position:sticky;top:0;z-index:10;"></thead>
             <tbody id="tbody-relatorios"></tbody>
@@ -680,10 +688,10 @@
       <div class="table-wrap" style="margin-bottom:28px;">
         <table style="width:100%;border-collapse:collapse;">
           <thead><tr style="border-bottom:2px solid var(--br);">
-            <th style="padding:6px 10px;text-align:left;">Receita</th>
-            <th style="padding:6px 10px;text-align:right;">Total do mês</th>
-            <th style="padding:6px 10px;text-align:right;">Impostos sobre a venda (rateio)</th>
-            <th style="padding:6px 10px;text-align:right;">% de participação</th>
+            <th style="padding:4px 10px;text-align:left;">Receita</th>
+            <th style="padding:4px 10px;text-align:right;">Total do mês</th>
+            <th style="padding:4px 10px;text-align:right;">Impostos sobre a venda (rateio)</th>
+            <th style="padding:4px 10px;text-align:right;">% de participação</th>
           </tr></thead>
           <tbody id="tbody-rateio-impostos"></tbody>
         </table>
@@ -693,16 +701,16 @@
       <div class="table-wrap" style="margin-bottom:28px;">
         <table style="width:100%;border-collapse:collapse;font-size:13px;">
           <thead><tr style="border-bottom:2px solid var(--br);">
-            <th style="padding:6px 10px;text-align:left;">Vendedor</th>
-            <th style="padding:6px 10px;text-align:right;">1.01 Venda Interna</th>
-            <th style="padding:6px 10px;text-align:right;">(-) Frete destacado</th>
-            <th style="padding:6px 10px;text-align:right;">(=) Valor sem frete</th>
-            <th style="padding:6px 10px;text-align:right;">(-) Frete embutido (2,7%)</th>
-            <th style="padding:6px 10px;text-align:right;">(=) Valor de Produtos</th>
-            <th style="padding:6px 10px;text-align:right;">(-) CMV</th>
-            <th style="padding:6px 10px;text-align:right;">(=) Margem Bruta</th>
-            <th style="padding:6px 10px;text-align:right;">(-) Impostos</th>
-            <th style="padding:6px 10px;text-align:right;">(=) Lucro Bruto</th>
+            <th style="padding:4px 10px;text-align:left;">Vendedor</th>
+            <th style="padding:4px 10px;text-align:right;">1.01 Venda Interna</th>
+            <th style="padding:4px 10px;text-align:right;">(-) Frete destacado</th>
+            <th style="padding:4px 10px;text-align:right;">(=) Valor sem frete</th>
+            <th style="padding:4px 10px;text-align:right;">(-) Frete embutido (2,7%)</th>
+            <th style="padding:4px 10px;text-align:right;">(=) Valor de Produtos</th>
+            <th style="padding:4px 10px;text-align:right;">(-) CMV</th>
+            <th style="padding:4px 10px;text-align:right;">(=) Margem Bruta</th>
+            <th style="padding:4px 10px;text-align:right;">(-) Impostos</th>
+            <th style="padding:4px 10px;text-align:right;">(=) Lucro Bruto</th>
           </tr></thead>
           <tbody id="tbody-margem-vendedor"></tbody>
         </table>
@@ -1857,11 +1865,11 @@ function lerArquivo(input) {
       const tbody = el("preview-tbody");
       tbody.innerHTML = dadosImportacao.slice(0, 50).map(r => `
         <tr style="border-bottom:1px solid var(--br);">
-          <td style="padding:8px 12px;">${r.cnpj}</td>
-          <td style="padding:8px 12px;">${r.limite||"—"}</td>
-          <td style="padding:8px 12px;">${r.data_analise||"—"}</td>
-          <td style="padding:8px 12px;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${r.anotacoes||"—"}</td>
-        </tr>`).join("") + (dadosImportacao.length > 50 ? `<tr><td colspan="4" style="padding:8px 12px;color:var(--mt);font-size:12px;">... e mais ${dadosImportacao.length-50} registros</td></tr>` : "");
+          <td style="padding:5px 12px;">${r.cnpj}</td>
+          <td style="padding:5px 12px;">${r.limite||"—"}</td>
+          <td style="padding:5px 12px;">${r.data_analise||"—"}</td>
+          <td style="padding:5px 12px;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${r.anotacoes||"—"}</td>
+        </tr>`).join("") + (dadosImportacao.length > 50 ? `<tr><td colspan="4" style="padding:5px 12px;color:var(--mt);font-size:12px;">... e mais ${dadosImportacao.length-50} registros</td></tr>` : "");
 
       el("preview-importar").classList.remove("hidden");
       el("resultado-importar").classList.add("hidden");
@@ -1927,14 +1935,14 @@ async function executarImportacao() {
 
   el("resultado-tbody").innerHTML = resultados.map(r => `
     <tr style="border-bottom:1px solid var(--br);">
-      <td style="padding:8px 12px;font-size:12px;">${r.cnpj}</td>
-      <td style="padding:8px 12px;font-size:12px;">${r.nome||"—"}</td>
-      <td style="padding:8px 12px;">
+      <td style="padding:5px 12px;font-size:12px;">${r.cnpj}</td>
+      <td style="padding:5px 12px;font-size:12px;">${r.nome||"—"}</td>
+      <td style="padding:5px 12px;">
         ${r.status==="ok"
           ? '<span style="background:var(--gl);color:var(--g);border-radius:4px;padding:2px 8px;font-size:11px;font-weight:600;">✓ OK</span>'
           : '<span style="background:var(--redl);color:var(--red);border-radius:4px;padding:2px 8px;font-size:11px;font-weight:600;">✗ Erro</span>'}
       </td>
-      <td style="padding:8px 12px;font-size:12px;color:var(--mt);">${r.msg||(`Limite: R$ ${r.limite||0}`)}</td>
+      <td style="padding:5px 12px;font-size:12px;color:var(--mt);">${r.msg||(`Limite: R$ ${r.limite||0}`)}</td>
     </tr>`).join("");
 
   el("preview-importar").classList.add("hidden");
@@ -2528,8 +2536,8 @@ function renderTabelaRelatorios(notasVenda, totalDevolucoes, devolucoesPorVended
 
   const fmtCel = v => v ? formatarMoeda(v) : "—";
   const fmtContagem = v => v ? String(v) : "—";
-  const thBase = "padding:10px 12px;font-size:11px;font-weight:700;text-transform:uppercase;color:var(--mt);background:var(--s2);border-bottom:1px solid var(--br);white-space:nowrap;";
-  const thSub = "padding:8px 12px;font-size:10px;font-weight:700;text-transform:uppercase;color:var(--tx);background:var(--br);border-bottom:1px solid var(--br);white-space:nowrap;text-align:center;";
+  const thBase = "padding:5px 12px;font-size:11px;font-weight:700;text-transform:uppercase;color:var(--mt);background:var(--s2);border-bottom:1px solid var(--br);white-space:nowrap;";
+  const thSub = "padding:5px 12px;font-size:10px;font-weight:700;text-transform:uppercase;color:var(--tx);background:var(--br);border-bottom:1px solid var(--br);white-space:nowrap;text-align:center;";
   const tdSticky = "position:sticky;left:0;background:#fff;font-weight:600;";
 
   // Linha 1 do cabeçalho: nome do segmento, ocupando as colunas dele + o subtotal.
@@ -2561,13 +2569,13 @@ function renderTabelaRelatorios(notasVenda, totalDevolucoes, devolucoesPorVended
   let linhas = diasUteis.map(d => {
     const totalLinha = [...responsaveisAtivos].reduce((s, v) => s + matriz[d][v], 0);
     return `<tr style="border-bottom:1px solid var(--br);">
-      <td style="padding:10px 12px;font-size:13px;${tdSticky}">${d}</td>
-      ${colunas.map(c => { const v = valorColuna(c, matriz[d]); return `<td style="padding:10px 12px;font-size:13px;text-align:right;"${clic(v, { titulo: `Vendas de ${rotuloCarteira(c.nome)} — ${d}`, tipos: TIPOS_VENDA_DIA, dia: d, responsavel: c.nome })}>${fmtCel(v)}</td>`; }).join("")}
-      <td style="padding:10px 12px;font-size:13px;text-align:right;font-weight:600;"${clic(totalLinha, { titulo: `Vendas do dia ${d}`, tipos: TIPOS_VENDA_DIA, dia: d })}>${fmtCel(totalLinha)}</td>
+      <td style="padding:5px 12px;font-size:13px;${tdSticky}">${d}</td>
+      ${colunas.map(c => { const v = valorColuna(c, matriz[d]); return `<td style="padding:5px 12px;font-size:13px;text-align:right;"${clic(v, { titulo: `Vendas de ${rotuloCarteira(c.nome)} — ${d}`, tipos: TIPOS_VENDA_DIA, dia: d, responsavel: c.nome })}>${fmtCel(v)}</td>`; }).join("")}
+      <td style="padding:5px 12px;font-size:13px;text-align:right;font-weight:600;"${clic(totalLinha, { titulo: `Vendas do dia ${d}`, tipos: TIPOS_VENDA_DIA, dia: d })}>${fmtCel(totalLinha)}</td>
     </tr>`;
   }).join("");
 
-  const fechBase = "padding:10px 12px;font-size:13px;font-weight:700;background:var(--s2);";
+  const fechBase = "padding:5px 12px;font-size:13px;font-weight:700;background:var(--s2);";
   // tipos: quais tipos de nota formam essa linha (null = linha não clicável).
   const linhaResumo = (rotulo, porResponsavel, totalGeral, corRotulo, borda, tipos) => `
     <tr${borda ? ' style="border-top:2px solid var(--br);"' : ""}>
@@ -3066,22 +3074,22 @@ function renderAnaliseVendedor(d){
   const ri = d.rateioImpostos;
   el("tbody-rateio-impostos").innerHTML = `
     <tr>
-      <td style="padding:6px 10px;">1.01 Venda Interna</td>
-      <td style="padding:6px 10px;text-align:right;">${formatarMoeda(ri.total1_01)}</td>
-      <td style="padding:6px 10px;text-align:right;">${formatarMoeda(ri.imposto1_01)}</td>
-      <td style="padding:6px 10px;text-align:right;">${pct(ri.participacao1_01)}</td>
+      <td style="padding:4px 10px;">1.01 Venda Interna</td>
+      <td style="padding:4px 10px;text-align:right;">${formatarMoeda(ri.total1_01)}</td>
+      <td style="padding:4px 10px;text-align:right;">${formatarMoeda(ri.imposto1_01)}</td>
+      <td style="padding:4px 10px;text-align:right;">${pct(ri.participacao1_01)}</td>
     </tr>
     <tr>
-      <td style="padding:6px 10px;">1.02 Outros Serviços</td>
-      <td style="padding:6px 10px;text-align:right;">${formatarMoeda(ri.total1_02)}</td>
-      <td style="padding:6px 10px;text-align:right;">${formatarMoeda(ri.imposto1_02)}</td>
-      <td style="padding:6px 10px;text-align:right;">${pct(ri.participacao1_02)}</td>
+      <td style="padding:4px 10px;">1.02 Outros Serviços</td>
+      <td style="padding:4px 10px;text-align:right;">${formatarMoeda(ri.total1_02)}</td>
+      <td style="padding:4px 10px;text-align:right;">${formatarMoeda(ri.imposto1_02)}</td>
+      <td style="padding:4px 10px;text-align:right;">${pct(ri.participacao1_02)}</td>
     </tr>
     <tr style="border-top:2px solid var(--br);font-weight:600;">
-      <td style="padding:6px 10px;">Total</td>
-      <td style="padding:6px 10px;text-align:right;">${formatarMoeda(ri.total1_01+ri.total1_02)}</td>
-      <td style="padding:6px 10px;text-align:right;">${formatarMoeda(ri.totalImpostos501)}</td>
-      <td style="padding:6px 10px;text-align:right;">100,0%</td>
+      <td style="padding:4px 10px;">Total</td>
+      <td style="padding:4px 10px;text-align:right;">${formatarMoeda(ri.total1_01+ri.total1_02)}</td>
+      <td style="padding:4px 10px;text-align:right;">${formatarMoeda(ri.totalImpostos501)}</td>
+      <td style="padding:4px 10px;text-align:right;">100,0%</td>
     </tr>`;
 
   const linhaVendedor = (v, destaque) => `
@@ -3583,7 +3591,7 @@ function renderDRE(dre){
     <th style="padding:5px 12px;text-align:right;">Ajustado</th>
   </tr>`);
   dre.blocos.forEach((bloco,bi)=>{
-    linhasHtml.push(`<tr><td colspan="4" style="padding:8px 12px;font-weight:700;background:var(--s2);">${bloco.bloco}</td></tr>`);
+    linhasHtml.push(`<tr><td colspan="4" style="padding:5px 12px;font-weight:700;background:var(--s2);">${bloco.bloco}</td></tr>`);
     bloco.grupos.forEach((g,gi)=>{
       const gid = `dre-leafs-${bi}-${gi}`;
       const temLeafs = g.leafs && g.leafs.length > 0;
@@ -3619,10 +3627,10 @@ function renderDRE(dre){
     </tr>`);
     if(bloco.subtotalNome){
       linhasHtml.push(`<tr style="border-top:2px solid var(--br);border-bottom:2px solid var(--br);">
-        <td style="padding:8px 12px;font-weight:700;">${bloco.subtotalNome}</td>
-        <td style="padding:8px 12px;text-align:right;font-weight:700;${bloco.subtotalOperacional<0?"color:var(--red);":""}">${formatarMoeda(bloco.subtotalOperacional)}</td>
-        <td style="padding:8px 12px;text-align:right;font-weight:700;${bloco.subtotalIntercompany<0?"color:var(--red);":""}">${formatarMoeda(bloco.subtotalIntercompany)}</td>
-        <td style="padding:8px 12px;text-align:right;font-weight:700;${bloco.subtotalValor<0?"color:var(--red);":""}">${formatarMoeda(bloco.subtotalValor)}</td>
+        <td style="padding:5px 12px;font-weight:700;">${bloco.subtotalNome}</td>
+        <td style="padding:5px 12px;text-align:right;font-weight:700;${bloco.subtotalOperacional<0?"color:var(--red);":""}">${formatarMoeda(bloco.subtotalOperacional)}</td>
+        <td style="padding:5px 12px;text-align:right;font-weight:700;${bloco.subtotalIntercompany<0?"color:var(--red);":""}">${formatarMoeda(bloco.subtotalIntercompany)}</td>
+        <td style="padding:5px 12px;text-align:right;font-weight:700;${bloco.subtotalValor<0?"color:var(--red);":""}">${formatarMoeda(bloco.subtotalValor)}</td>
       </tr>`);
     }
   });
@@ -3656,10 +3664,10 @@ function renderAmortizacao(dre){
   linhas.push(linhaDreSimples("Juros (3.01.02)", a.juros));
   const r = a.resultadoComAmortizacoes;
   linhas.push(`<tr style="border-top:2px solid var(--br);border-bottom:2px solid var(--br);">
-    <td style="padding:8px 12px;font-weight:700;">Resultado com Amortizações</td>
-    <td style="padding:8px 12px;text-align:right;font-weight:700;${r.operacional<0?"color:var(--red);":""}">${formatarMoeda(r.operacional)}</td>
-    <td style="padding:8px 12px;text-align:right;font-weight:700;${r.intercompany<0?"color:var(--red);":""}">${formatarMoeda(r.intercompany)}</td>
-    <td style="padding:8px 12px;text-align:right;font-weight:700;${r.valor<0?"color:var(--red);":""}">${formatarMoeda(r.valor)}</td>
+    <td style="padding:5px 12px;font-weight:700;">Resultado com Amortizações</td>
+    <td style="padding:5px 12px;text-align:right;font-weight:700;${r.operacional<0?"color:var(--red);":""}">${formatarMoeda(r.operacional)}</td>
+    <td style="padding:5px 12px;text-align:right;font-weight:700;${r.intercompany<0?"color:var(--red);":""}">${formatarMoeda(r.intercompany)}</td>
+    <td style="padding:5px 12px;text-align:right;font-weight:700;${r.valor<0?"color:var(--red);":""}">${formatarMoeda(r.valor)}</td>
   </tr>`);
   el("tbody-amortizacao").innerHTML = linhas.join("");
   el("tabela-amortizacao-wrap").classList.remove("hidden");
@@ -3840,15 +3848,15 @@ function renderImpostos(linhas, empresa, categorias){
     const venc = l.data_vencimento ? l.data_vencimento.split("-").reverse().join("/") : "—";
     const categoriaTxt = l.categoria_id!=null ? (nomeCategoriaMap[l.categoria_id] || `#${l.categoria_id}`) : "—";
     return `<tr data-titulo-id="${l.titulo_id}">
-      <td style="padding:6px 10px;">${venc}</td>
-      <td style="padding:6px 10px;">${l.codigo_grupo}</td>
-      <td style="padding:6px 10px;">${l.descricao || "—"}</td>
-      <td style="padding:6px 10px;">${categoriaTxt}</td>
-      <td style="padding:6px 10px;">${l.historico || "—"}</td>
-      <td style="padding:6px 10px;text-align:right;">${formatarMoeda(l.valor)}</td>
-      <td style="padding:6px 10px;"><input type="month" value="${l.mes_competencia}" style="width:140px;" onchange="salvarCampoImposto('${l.empresa}',${l.titulo_id},'mes_competencia',this.value)"></td>
-      <td style="padding:6px 10px;text-align:center;"><input type="checkbox" ${l.confirmado?"checked":""} onchange="salvarCampoImposto('${l.empresa}',${l.titulo_id},'confirmado',this.checked)"></td>
-      <td style="padding:6px 10px;text-align:center;"><input type="checkbox" ${l.pago_manual?"checked":""} onchange="salvarCampoImposto('${l.empresa}',${l.titulo_id},'pago_manual',this.checked)"></td>
+      <td style="padding:4px 10px;">${venc}</td>
+      <td style="padding:4px 10px;">${l.codigo_grupo}</td>
+      <td style="padding:4px 10px;">${l.descricao || "—"}</td>
+      <td style="padding:4px 10px;">${categoriaTxt}</td>
+      <td style="padding:4px 10px;">${l.historico || "—"}</td>
+      <td style="padding:4px 10px;text-align:right;">${formatarMoeda(l.valor)}</td>
+      <td style="padding:4px 10px;"><input type="month" value="${l.mes_competencia}" style="width:140px;" onchange="salvarCampoImposto('${l.empresa}',${l.titulo_id},'mes_competencia',this.value)"></td>
+      <td style="padding:4px 10px;text-align:center;"><input type="checkbox" ${l.confirmado?"checked":""} onchange="salvarCampoImposto('${l.empresa}',${l.titulo_id},'confirmado',this.checked)"></td>
+      <td style="padding:4px 10px;text-align:center;"><input type="checkbox" ${l.pago_manual?"checked":""} onchange="salvarCampoImposto('${l.empresa}',${l.titulo_id},'pago_manual',this.checked)"></td>
     </tr>`;
   }).join("");
 }
