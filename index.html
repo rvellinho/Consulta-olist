@@ -405,6 +405,10 @@
   <div id="aba-relatorios" class="hidden">
     <div id="rel-view-dia">
     <div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:12px;align-items:flex-end;">
+      <div class="fg-sm rel-empresa-wrap" style="width:130px;">
+        <label>Empresa</label>
+        <select id="rel-empresa" onchange="trocarEmpresaRelatorio(this.value)"></select>
+      </div>
       <div class="fg-sm" style="width:90px;">
         <label>Ano</label>
         <input type="number" id="rel-ano" onchange="buscarRelatorioDoCache()" />
@@ -436,6 +440,10 @@
     <div id="rel-view-vendedor" class="hidden">
       <h3 style="font-size:15px;margin:0 0 12px;">Vendas por carteira</h3>
       <div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:12px;align-items:flex-end;">
+        <div class="fg-sm rel-empresa-wrap" style="width:130px;">
+          <label>Empresa</label>
+          <select id="rv-empresa" onchange="trocarEmpresaRelatorio(this.value)"></select>
+        </div>
         <div class="fg-sm" style="width:160px;">
           <label>Período</label>
           <select id="rv-modo" onchange="ajustarModoPeriodoRV();buscarVendasPorVendedor()">
@@ -839,7 +847,7 @@
       <div class="modal-av">🔧</div>
       <div class="modal-hdr-info">
         <h2>Alterações do Relatório</h2>
-        <p class="c-razao">Corrija vendedor ou data de emissão de notas de produto, serviço ou devolução</p>
+        <p class="c-razao">Corrija vendedor ou data de emissão de notas de produto, serviço ou devolução — empresa: <strong id="alt-empresa-rotulo"></strong></p>
       </div>
       <button class="close-btn" onclick="document.getElementById('modal-alt-overlay').classList.add('hidden')">✕</button>
     </div>
@@ -1273,6 +1281,7 @@ function mostrarTelaEmpresa(permitidas){
 
 function escolherEmpresa(emp){
   empresaAtual=emp;
+  empresaRelatorio=emp;
   sessionStorage.setItem("empresaEscolhida",emp);
   continuarIniciarApp(usuarioAtual);
 }
@@ -1342,6 +1351,7 @@ function toggleEmpresaSwitch(e){
 function trocarEmpresa(emp){
   if(emp===empresaAtual)return;
   empresaAtual=emp;
+  empresaRelatorio=emp;
   sessionStorage.setItem("empresaEscolhida",emp);
   el("empresa-switch-label").textContent=EMPRESAS[emp]?.label||emp;
   aplicarVisibilidadeAbas(usuarioAtual);
@@ -1466,7 +1476,38 @@ function abrirModalContatosPropostas(){
 }
 function fecharModalCP(e){ if(e.target===el("modal-cp-overlay"))el("modal-cp-overlay").classList.add("hidden"); }
 
+// Empresa dos relatórios de venda — escolhida no próprio relatório (igual o DRE),
+// independente do seletor do cabeçalho. Começa igual à empresa do cabeçalho e
+// volta a acompanhá-la quando ela é trocada lá em cima.
+let empresaRelatorio = null;
+function empresasPermitidasRelatorio(){
+  const p = usuarioAtual?.empresas;
+  return Array.isArray(p) && p.length ? p : ["rampa"];
+}
+function empRel(){
+  const permitidas = empresasPermitidasRelatorio();
+  if (!empresaRelatorio || !permitidas.includes(empresaRelatorio)) empresaRelatorio = permitidas.includes(empresaAtual) ? empresaAtual : permitidas[0];
+  return empresaRelatorio;
+}
+function prepararSeletorEmpresaRelatorio(){
+  const permitidas = empresasPermitidasRelatorio();
+  const atual = empRel();
+  ["rel-empresa", "rv-empresa"].forEach(id => {
+    const sel = el(id);
+    sel.innerHTML = permitidas.map(e => `<option value="${e}">${EMPRESAS[e]?.label || e}</option>`).join("");
+    sel.value = atual;
+  });
+  document.querySelectorAll(".rel-empresa-wrap").forEach(w => w.classList.toggle("hidden", permitidas.length < 2));
+}
+function trocarEmpresaRelatorio(emp){
+  empresaRelatorio = emp;
+  prepararSeletorEmpresaRelatorio();
+  if (!el("rel-view-vendedor").classList.contains("hidden")) { el("rv-vendedor").value = ""; buscarVendasPorVendedor(); }
+  else buscarRelatorioDoCache();
+}
+
 function inicializarFiltrosRelatorio(){
+  prepararSeletorEmpresaRelatorio();
   if(!el("rel-mes").options.length){
     el("rel-mes").innerHTML = MESES_NOME.map((nome,i)=>`<option value="${i+1}">${nome}</option>`).join("");
   }
@@ -1655,6 +1696,7 @@ function fecharModalAlt(e){ if(e.target===el("modal-alt-overlay")) el("modal-alt
 async function abrirModalAlteracoes(){
   altAoSalvar = null;
   limparFormAlt();
+  el("alt-empresa-rotulo").textContent = EMPRESAS[empRel()]?.label || empRel();
   el("modal-alt-overlay").classList.remove("hidden");
   try { await carregarListaVendedores(true); } catch(e) { /* mostra a lista vazia + o que já estiver salvo */ }
   preencherSelectVendedores(el("alt-vendedor"), "", "— não alterar —");
@@ -1678,7 +1720,7 @@ function limparFormAlt(){
 async function carregarAlteracoes(){
   el("lista-alteracoes").innerHTML = '<div class="state-center"><div class="spinner"></div></div>';
   try{
-    const res = await fetch(`/api/alteracoes?empresa=${empresaAtual}`);
+    const res = await fetch(`/api/alteracoes?empresa=${empRel()}`);
     const lista = await res.json();
     alteracoesCache = {};
     lista.forEach(a => alteracoesCache[a.id] = a);
@@ -1737,7 +1779,7 @@ async function salvarAlteracao(){
 
     const body = alteracaoEditandoId
       ? { id: alteracaoEditandoId, vendedor: vendedor||null, data_emissao: data_emissao||null, observacao: observacao||null }
-      : { tipo_nota, numero_nota, vendedor: vendedor||null, data_emissao: data_emissao||null, observacao: observacao||null, empresa: empresaAtual };
+      : { tipo_nota, numero_nota, vendedor: vendedor||null, data_emissao: data_emissao||null, observacao: observacao||null, empresa: empRel() };
     const res = await fetch("/api/alteracoes", {
       method: alteracaoEditandoId ? "PUT" : "POST",
       headers: {"Content-Type":"application/json"},
@@ -2134,7 +2176,7 @@ async function buscarCodigoCliente(cnpj) {
   if (limpo in codigoClientePorCnpj) return codigoClientePorCnpj[limpo];
   try {
     await new Promise(r => setTimeout(r, 300));
-    const resp = await fetch(`/api/contatos?pesquisa=${limpo}&empresa=${empresaAtual}`);
+    const resp = await fetch(`/api/contatos?pesquisa=${limpo}&empresa=${empRel()}`);
     const d = await resp.json();
     const codigo = d.itens?.[0]?.codigo || null;
     codigoClientePorCnpj[limpo] = codigo;
@@ -2164,7 +2206,7 @@ async function buscarRelatorioDoCache() {
   el("tabela-relatorios-wrap").classList.add("hidden");
 
   try {
-    const r = await fetch(`/api/relatorios?acao=cache&dataInicial=${dataInicial}&dataFinal=${dataFinal}&empresa=${empresaAtual}`);
+    const r = await fetch(`/api/relatorios?acao=cache&dataInicial=${dataInicial}&dataFinal=${dataFinal}&empresa=${empRel()}`);
     const d = await r.json();
     if (!r.ok) throw new Error(d.erro || "Erro ao buscar relatório");
 
@@ -2259,7 +2301,7 @@ async function atualizarDadosOlist() {
   try {
     // 1. Notas de venda (produto) — exclui "vf-faturamento" (venda futura, só cobrança)
     atualizarProgresso(2, "Buscando notas de venda do período...");
-    const resVendas = await fetch(`/api/relatorios?acao=vendas&dataInicial=${dataInicial}&dataFinal=${dataFinal}&empresa=${empresaAtual}`);
+    const resVendas = await fetch(`/api/relatorios?acao=vendas&dataInicial=${dataInicial}&dataFinal=${dataFinal}&empresa=${empRel()}`);
     const dataVendas = await resVendas.json();
     if (!resVendas.ok) throw new Error(dataVendas.erro || "Erro ao buscar vendas");
     const candidatasVenda = dataVendas.notas || [];
@@ -2269,14 +2311,14 @@ async function atualizarDadosOlist() {
       const nota = candidatasVenda[i];
       atualizarProgresso(2 + ((i + 1) / Math.max(candidatasVenda.length, 1)) * 25, `Conferindo nota de venda ${i + 1} de ${candidatasVenda.length}...`);
       await new Promise(r => setTimeout(r, 600));
-      const r = await fetch(`/api/relatorios?acao=venda-detalhe&id=${nota.id}&empresa=${empresaAtual}`);
+      const r = await fetch(`/api/relatorios?acao=venda-detalhe&id=${nota.id}&empresa=${empRel()}`);
       const d = await r.json();
       if (!d.excluir) notasVenda.push({ ...nota, numeroPedido: d.numeroPedido ?? null });
     }
 
     // 2. Notas de entrada / devolução
     atualizarProgresso(27, "Buscando notas de entrada do período...");
-    const resEntradas = await fetch(`/api/relatorios?acao=entradas&dataInicial=${dataInicial}&dataFinal=${dataFinal}&empresa=${empresaAtual}`);
+    const resEntradas = await fetch(`/api/relatorios?acao=entradas&dataInicial=${dataInicial}&dataFinal=${dataFinal}&empresa=${empRel()}`);
     const dataEntradas = await resEntradas.json();
     if (!resEntradas.ok) throw new Error(dataEntradas.erro || "Erro ao buscar entradas");
     const notasEntrada = dataEntradas.notas || [];
@@ -2286,7 +2328,7 @@ async function atualizarDadosOlist() {
       const nota = notasEntrada[i];
       atualizarProgresso(27 + ((i + 1) / Math.max(notasEntrada.length, 1)) * 25, `Conferindo nota de entrada ${i + 1} de ${notasEntrada.length}...`);
       await new Promise(r => setTimeout(r, 600));
-      const r = await fetch(`/api/relatorios?acao=nota&id=${nota.id}&empresa=${empresaAtual}`);
+      const r = await fetch(`/api/relatorios?acao=nota&id=${nota.id}&empresa=${empRel()}`);
       const d = await r.json();
       if (d.ehDevolucao) {
         notasDevolucao.push({
@@ -2299,7 +2341,7 @@ async function atualizarDadosOlist() {
 
     // 3. Notas de serviço
     atualizarProgresso(52, "Buscando notas de serviço do período...");
-    const resServicos = await fetch(`/api/relatorios?acao=servicos&dataInicial=${dataInicial}&dataFinal=${dataFinal}&empresa=${empresaAtual}`);
+    const resServicos = await fetch(`/api/relatorios?acao=servicos&dataInicial=${dataInicial}&dataFinal=${dataFinal}&empresa=${empRel()}`);
     const dataServicos = await resServicos.json();
     if (!resServicos.ok) throw new Error(dataServicos.erro || "Erro ao buscar notas de serviço");
     const candidatasServico = dataServicos.notas || [];
@@ -2309,14 +2351,14 @@ async function atualizarDadosOlist() {
       const nota = candidatasServico[i];
       atualizarProgresso(52 + ((i + 1) / Math.max(candidatasServico.length, 1)) * 15, `Conferindo nota de serviço ${i + 1} de ${candidatasServico.length}...`);
       await new Promise(r => setTimeout(r, 600));
-      const r = await fetch(`/api/relatorios?acao=servico-detalhe&id=${nota.id}&empresa=${empresaAtual}`);
+      const r = await fetch(`/api/relatorios?acao=servico-detalhe&id=${nota.id}&empresa=${empRel()}`);
       const d = await r.json();
       if (!d.excluir) notasServico.push({ ...nota, clienteCnpj: d.clienteCnpj, clienteRazaoSocial: d.clienteRazaoSocial });
     }
 
     // 4. Pedidos de representação
     atualizarProgresso(67, "Buscando pedidos de representação do período...");
-    const resRepresentacao = await fetch(`/api/relatorios?acao=representacao&dataInicial=${dataInicial}&dataFinal=${dataFinal}&empresa=${empresaAtual}`);
+    const resRepresentacao = await fetch(`/api/relatorios?acao=representacao&dataInicial=${dataInicial}&dataFinal=${dataFinal}&empresa=${empRel()}`);
     const dataRepresentacao = await resRepresentacao.json();
     if (!resRepresentacao.ok) throw new Error(dataRepresentacao.erro || "Erro ao buscar pedidos de representação");
     const candidatasRepresentacao = dataRepresentacao.notas || [];
@@ -2326,14 +2368,14 @@ async function atualizarDadosOlist() {
       const pedido = candidatasRepresentacao[i];
       atualizarProgresso(67 + ((i + 1) / Math.max(candidatasRepresentacao.length, 1)) * 13, `Conferindo pedido de representação ${i + 1} de ${candidatasRepresentacao.length}...`);
       await new Promise(r => setTimeout(r, 600));
-      const r = await fetch(`/api/relatorios?acao=representacao-detalhe&id=${pedido.id}&empresa=${empresaAtual}`);
+      const r = await fetch(`/api/relatorios?acao=representacao-detalhe&id=${pedido.id}&empresa=${empRel()}`);
       const d = await r.json();
       if (!d.temNotaFiscal) notasRepresentacao.push({ ...pedido, numeroPedido: pedido.numero, clienteCnpj: d.clienteCnpj, clienteRazaoSocial: d.clienteRazaoSocial });
     }
 
     // 5. Pedidos "aguia" (faturados por outro CNPJ)
     atualizarProgresso(80, "Buscando pedidos faturados por outro CNPJ (aguia)...");
-    const resAguia = await fetch(`/api/relatorios?acao=aguia&dataInicial=${dataInicial}&dataFinal=${dataFinal}&empresa=${empresaAtual}`);
+    const resAguia = await fetch(`/api/relatorios?acao=aguia&dataInicial=${dataInicial}&dataFinal=${dataFinal}&empresa=${empRel()}`);
     const dataAguia = await resAguia.json();
     if (!resAguia.ok) throw new Error(dataAguia.erro || "Erro ao buscar pedidos aguia");
     const candidatasAguia = dataAguia.notas || [];
@@ -2343,7 +2385,7 @@ async function atualizarDadosOlist() {
       const pedido = candidatasAguia[i];
       atualizarProgresso(80 + ((i + 1) / Math.max(candidatasAguia.length, 1)) * 8, `Conferindo pedido aguia ${i + 1} de ${candidatasAguia.length}...`);
       await new Promise(r => setTimeout(r, 600));
-      const r = await fetch(`/api/relatorios?acao=aguia-detalhe&id=${pedido.id}&empresa=${empresaAtual}`);
+      const r = await fetch(`/api/relatorios?acao=aguia-detalhe&id=${pedido.id}&empresa=${empRel()}`);
       const d = await r.json();
       if (!d.temNotaFiscal) notasAguia.push({ ...pedido, numeroPedido: pedido.numero, clienteCnpj: d.clienteCnpj, clienteRazaoSocial: d.clienteRazaoSocial });
     }
@@ -2360,7 +2402,7 @@ async function atualizarDadosOlist() {
     atualizarProgresso(98, "Salvando no banco de dados...");
     const salvar = (tipo, linhas) => fetch("/api/relatorios?acao=cache-salvar", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ tipo, dataInicial, dataFinal, linhas, empresa: empresaAtual }),
+      body: JSON.stringify({ tipo, dataInicial, dataFinal, linhas, empresa: empRel() }),
     });
     await Promise.all([
       salvar("produto", notasVenda),
@@ -2404,12 +2446,12 @@ const SEGMENTOS_RESPONSAVEL_TF = [
   { nome: "VENDEDORES", membros: ["Mauro Amir Damo", "Ester da Luz Franco", "Timbers", "E-commerce"] },
 ];
 const APELIDO_CARTEIRA = { tf: { "Mauro Amir Damo": "Mauro", "Ester da Luz Franco": "Ester" } };
-function rotuloCarteira(nome) { return APELIDO_CARTEIRA[empresaAtual]?.[nome] || nome; }
+function rotuloCarteira(nome) { return APELIDO_CARTEIRA[empRel()]?.[nome] || nome; }
 // Largura de cada coluna de carteira (e do Total) no "Venda por dia" — medida da
 // Rampa sem esticar (102–133px, 2026-12-11), igual nas duas empresas.
 const LARGURA_COLUNA_CARTEIRA = 135;
-function segmentosRelatorio() { return empresaAtual === "rampa" ? SEGMENTOS_RESPONSAVEL : empresaAtual === "tf" ? SEGMENTOS_RESPONSAVEL_TF : []; }
-function rotuloSemSegmento() { return empresaAtual === "rampa" ? "OUTROS (não classificado)" : "OUTROS"; }
+function segmentosRelatorio() { return empRel() === "rampa" ? SEGMENTOS_RESPONSAVEL : empRel() === "tf" ? SEGMENTOS_RESPONSAVEL_TF : []; }
+function rotuloSemSegmento() { return empRel() === "rampa" ? "OUTROS (não classificado)" : "OUTROS"; }
 
 function renderTabelaRelatorios(notasVenda, totalDevolucoes, devolucoesPorVendedor, notasServico, notasRepresentacao, dataInicialIso, dataFinalIso) {
   const dias = [];
@@ -2588,11 +2630,11 @@ function renderTabelaRelatorios(notasVenda, totalDevolucoes, devolucoesPorVended
 // vendedor) — cadastro de vendedores da Olist + nomes que já apareceram em notas.
 let listaVendedoresCache = null;
 async function carregarListaVendedores(forcar) {
-  if (listaVendedoresCache && listaVendedoresCache.empresa === empresaAtual && !forcar) return listaVendedoresCache;
-  const r = await fetch(`/api/alteracoes?acao=vendedores&empresa=${empresaAtual}`);
+  if (listaVendedoresCache && listaVendedoresCache.empresa === empRel() && !forcar) return listaVendedoresCache;
+  const r = await fetch(`/api/alteracoes?acao=vendedores&empresa=${empRel()}`);
   const d = await r.json();
   if (!r.ok) throw new Error(d.erro || "Erro ao carregar vendedores");
-  listaVendedoresCache = { empresa: empresaAtual, cadastro: d.cadastro || [], outros: d.outros || [] };
+  listaVendedoresCache = { empresa: empRel(), cadastro: d.cadastro || [], outros: d.outros || [] };
   return listaVendedoresCache;
 }
 
@@ -2692,6 +2734,7 @@ function mostrarPopupVendas(f) {
 async function abrirAlteracaoDaNota(tipo, numero) {
   // Preenche na hora (a lista de vendedores e as alterações chegam logo depois).
   limparFormAlt();
+  el("alt-empresa-rotulo").textContent = EMPRESAS[empRel()]?.label || empRel();
   el("alt-tipo").value = tipo;
   el("alt-numero").value = numero;
   el("modal-alt-overlay").classList.remove("hidden");
@@ -2725,6 +2768,7 @@ function ajustarModoPeriodoRV() {
   document.querySelectorAll(".rv-pers").forEach(e => e.classList.toggle("hidden", !pers));
 }
 async function inicializarVendasPorVendedor() {
+  prepararSeletorEmpresaRelatorio();
   if (!rvIniciado) {
     rvIniciado = true;
     el("rv-mes").innerHTML = MESES_NOME.map((nome, i) => `<option value="${i + 1}">${nome}</option>`).join("");
@@ -2763,7 +2807,7 @@ async function buscarVendasPorVendedor() {
   const seq = ++rvSeqBusca;
   el("rv-resultado").innerHTML = '<div class="state-center"><div class="spinner"></div><p>Buscando vendas...</p></div>';
   try {
-    const r = await fetch(`/api/relatorios?acao=cache&dataInicial=${paraDataBR(p.de)}&dataFinal=${paraDataBR(p.ate)}&empresa=${empresaAtual}`);
+    const r = await fetch(`/api/relatorios?acao=cache&dataInicial=${paraDataBR(p.de)}&dataFinal=${paraDataBR(p.ate)}&empresa=${empRel()}`);
     const d = await r.json();
     if (!r.ok) throw new Error(d.erro || "Erro ao buscar vendas");
     if (seq !== rvSeqBusca) return; // chegou uma busca mais nova no meio

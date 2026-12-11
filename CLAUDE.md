@@ -3091,8 +3091,15 @@ Pedido do Rafael: os mesmos relatórios de venda da Rampa pra TF, com o menu Rel
   produto/servico/devolucao — alteração de representação/águia (que a tela oferece desde sempre)
   dava erro ao salvar; o `CHECK` agora aceita os 5 tipos.
 - **Tela**: menu Relatórios visível pra TF (`aplicarVisibilidadeAbas`), "Contatos e Propostas"
-  escondido fora da Rampa; toda chamada da aba (`acao=cache`, fluxo "Atualizar dados", Alterações,
-  lista de vendedores, código do cliente) passa `empresa=${empresaAtual}`.
+  escondido fora da Rampa (esse segue a empresa do cabeçalho).
+- **Seletor de empresa no próprio relatório** (pedido do Rafael, mesmo dia — igual o DRE): campo
+  "Empresa" no Venda x Dia e no Vendas por Carteira (`rel-empresa`/`rv-empresa`, sincronizados),
+  só com as empresas que o usuário tem acesso (escondido se for uma só). Toda chamada da aba
+  (`acao=cache`, fluxo "Atualizar dados", Alterações, lista de vendedores, código do cliente) e a
+  regra de carteira/apelido usam `empRel()` (`empresaRelatorio`), não `empresaAtual` — trocar
+  aqui não mexe no cabeçalho nem em Clientes/Estoque. Trocar a empresa no cabeçalho faz o
+  relatório acompanhar (`empresaRelatorio` é reiniciada em `trocarEmpresa`/`escolherEmpresa`).
+  A tela de Alterações mostra de qual empresa são as correções.
 - **Dado da TF**: `relatorio_cache` da TF já era alimentado pelo cron desde a generalização do
   financeiro (2026-11-24). Código do cliente fica vazio — a TF não tem código cadastrado em nenhum
   contato na Olist (conferido: 146 clientes de nov/2026, todos no espelho, 0 com código); fantasia
