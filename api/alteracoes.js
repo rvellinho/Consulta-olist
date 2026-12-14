@@ -71,16 +71,17 @@ module.exports = async (req, res) => {
       const empresa = String(req.query.empresa || "rampa").toLowerCase();
       const [rCad, rCache] = await Promise.all([
         httpsRequest("GET", supaHost, `/rest/v1/olist_vendedores?empresa=eq.${empresa}&select=nome`, null, supaHeaders),
-        httpsRequest("GET", supaHost, `/rest/v1/relatorio_cache?empresa=eq.${empresa}&select=vendedor&limit=20000`, null, supaHeaders),
+        // O Supabase corta em 1.000 linhas (o limit=20000 antigo não valia) — lê em páginas.
+        require("./_lib/relatorio-coleta").lerTodasLinhasSupabase(`/rest/v1/relatorio_cache?empresa=eq.${empresa}&select=vendedor`),
       ]);
-      if (rCad.status !== 200 || rCache.status !== 200) {
-        return res.status(502).json({ erro: `falha ao ler vendedores (HTTP ${rCad.status}/${rCache.status})` });
+      if (rCad.status !== 200) {
+        return res.status(502).json({ erro: `falha ao ler vendedores (HTTP ${rCad.status})` });
       }
       const chave = n => normalizarVendedor(n).toLowerCase();
       const cadastro = [...new Map((parseJSON(rCad.text) || []).filter(v => v.nome).map(v => [chave(v.nome), v.nome.trim()])).values()];
       const noCadastro = new Set(cadastro.map(chave));
       const vistosMapa = new Map();
-      for (const l of (parseJSON(rCache.text) || [])) {
+      for (const l of rCache) {
         if (!l.vendedor || /^sem vendedor$/i.test(l.vendedor.trim())) continue;
         const k = chave(l.vendedor);
         if (!noCadastro.has(k) && !vistosMapa.has(k)) vistosMapa.set(k, l.vendedor.trim());

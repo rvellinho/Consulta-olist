@@ -3025,6 +3025,40 @@ que é um corte seco, sem passar por nenhum `catch`.
 - **Dados recuperados na hora**: rodada manual das duas empresas repôs 09/12 (Rampa: 13 notas,
   R$57.974,13) e o parcial de 10/12.
 
+### Reposição automática de nota faltante estava travada — NF 013816 fora do relatório (achado e corrigido, 2026-12-14)
+Rafael reportou a NF 013816 (Rampa, 11/12, CREARE, Viviane, R$1.595,00) fora do relatório. Na Olist
+ela é válida ("Emitida DANFE"), e a reposição automática de `idsFaltantes` (revalidação diária)
+devia ter reposto sozinha — não repôs por dois motivos, os dois corrigidos:
+
+1. **Corte silencioso de 1.000 linhas do Supabase.** `buscarIdsCache`/`buscarCacheIdData`/
+   `buscarCacheNotasParaCorrecao` liam o cache sem paginar; o PostgREST devolve no máximo 1.000
+   linhas, sem erro. O cache de produto da Rampa passou de 1.000 (1.094), então ~94 notas já
+   salvas (as mais recentes) pareciam "faltando" todo dia, e a reposição gastava o orçamento dela
+   (`ORCAMENTO_CATCHUP_MS`, ~7 notas por tipo por dia) regravando essas — nunca chegava na que
+   faltava de verdade. **Corrigido** com `lerTodasLinhasSupabase` (`api/_lib/relatorio-coleta.js`):
+   lê de 1.000 em 1.000 até acabar e lança erro em vez de devolver lista menor. Aplicado também na
+   leitura do relatório (`acao=cache`, período personalizado longo podia cortar) e na lista de
+   vendedores das Alterações (`limit=20000` não valia — o teto do servidor manda).
+2. **Nota que nunca entra era conferida de novo todo dia.** Nota "vf-faturamento"/natureza
+   excluída, entrada que não é devolução, serviço de apoio em vendas e pedido com NF própria são
+   listados como válidos pela Olist, então também viravam "faltantes" todo dia e comiam o mesmo
+   orçamento. **Corrigido** com a tabela `relatorio_cache_excluidas` (`empresa,tipo,id_olist`
+   único, RLS ligado sem policy): a coleta normal e a reposição registram cada exclusão
+   (`registrarExcluida`), e a reposição pula o que foi conferido há menos de 30 dias
+   (`FRESCOR_EXCLUIDA_MS` — depois disso confere de novo, pra pegar marcador/natureza corrigidos).
+   A fila da reposição também passou a andar da mais recente pra mais antiga (`maisRecentesPrimeiro`).
+
+- **Testado ao vivo** (`vercel dev`, mesma base de produção): a 1ª rodada na Rampa ainda gastou o
+  orçamento regravando notas já salvas (o corte de 1.000); depois do fix de paginação, a 013816
+  entrou na rodada seguinte (Carteira 2, pedido 1465), e a rodada seguinte já veio com fila zerada
+  (0 faltantes) e caiu de ~125s pra ~70-85s. TF rodou sem erro (só repôs 4 notas emitidas no
+  próprio dia). A NF 013812 (mesma data) fica fora de propósito — é a nota de "Simples
+  Faturamento" de venda futura, com marcador `vf-faturamento`.
+- **Não explicado**: por que a coleta normal (últimos 7 dias, roda toda madrugada) não pegou a
+  013816 nos dias 12-14/12. Hipótese mais provável: a nota ainda não estava autorizada (situação
+  fora das válidas) nas rodadas da madrugada. Com a reposição destravada, um caso assim agora se
+  corrige sozinho na revalidação do dia seguinte.
+
 ### Relatório de Vendas: notas por vendedor, valores clicáveis e lista de vendedores (2026-12-11)
 Três pedidos do Rafael, entregues juntos:
 
@@ -3252,6 +3286,7 @@ era exposição teórica.
 | `olist_ordens_compra` | `id` + `empresa` | Espelho de TODAS as ordens de compra (qualquer situação), itens embutidos em `itens` (jsonb) |
 | `olist_sync_status` | `empresa` + `entidade` | Progresso/estado dos syncs de espelho (contatos, vendedores, ordens_compra) — mesmo padrão de `estoque_sync_status`/`financeiro_sync_status` |
 | `estoque_saldo_webhook` | `empresa` + `produto_id` | Saldo mais recente recebido pelo webhook de estoque da Olist (piloto, 2026-12-01) — upsert, não log histórico; ainda não lida por nenhuma tela, ver "Webhook de estoque" |
+| `relatorio_cache_excluidas` | `empresa` + `tipo` + `id_olist` | Notas/pedidos que a Olist lista como válidos mas que nunca entram no relatório pela nossa regra (vf-faturamento, não-devolução, apoio em vendas, pedido com NF própria) — a reposição automática pula por 30 dias, ver "Reposição automática de nota faltante estava travada" |
 | `margem_fretes_manual` | `empresa,ano,mes` único | Valor digitável (único por mês, empresa toda) da parte da Despesa com Pessoal (2.06) alocada ao bloco Fretes da Análise Complementar — ver "Análise Complementar" |
 
 - CNPJ é a chave primária preferida (mais estável que IDs internos da Olist)
@@ -3399,6 +3434,12 @@ era exposição teórica.
     cada etapa (não estimar), manter folga grande (de madrugada a Olist é mais lenta), separar
     etapas pesadas em chamadas diferentes, ter prazo interno que para antes do limite e um alarme
     que grava erro se mesmo assim não terminar, e toda chamada HTTP com timeout
+22. **Ler uma tabela do Supabase sem paginar** → o PostgREST corta em 1.000 linhas em silêncio
+    (nem erro, nem aviso; `limit` maior que isso não vale). Qualquer leitura que possa passar de
+    1.000 linhas (listas de ids pra comparação, períodos longos) usa `lerTodasLinhasSupabase` —
+    ver "Reposição automática de nota faltante estava travada". Relacionado: uma reposição com
+    orçamento de tempo precisa pular o que já sabe que nunca vai entrar, senão gasta o orçamento
+    sempre nos mesmos itens
 
 ---
 

@@ -136,7 +136,10 @@ async function coletarProdutosSync(tokenV2, dataInicial, dataFinal, cacheados, e
     await sleep(PACE_MS);
     const detalhe = await buscarDetalheNotaFiscal(tokenV2, n.id);
     if (!detalhe) throw new Error(`detalhe da nota ${n.numero} não veio da Olist (erro/bloqueio momentâneo)`);
-    if (temMarcador(detalhe, MARCADOR_VENDA_FUTURA_EXCLUIR) || naturezaProdutoExcluida(detalhe)) continue;
+    if (temMarcador(detalhe, MARCADOR_VENDA_FUTURA_EXCLUIR) || naturezaProdutoExcluida(detalhe)) {
+      await lib.registrarExcluida(empresa, "produto", n.id, n.numero, "venda futura (faturamento) ou natureza excluída");
+      continue;
+    }
     const alt = alteracoes[normalizarNumero(n.numero)];
     resultado.push({
       numero: n.numero, id: n.id,
@@ -175,7 +178,10 @@ async function coletarDevolucoesSync(tokenV2, dataInicial, dataFinal, empresa) {
     const nota = parseJSON(resp.text).retorno?.nota_fiscal;
     if (!nota) continue;
     const ehDevolucao = FINALIDADES_DEVOLUCAO.includes(String(nota.finalidade));
-    if (!ehDevolucao) continue;
+    if (!ehDevolucao) {
+      await lib.registrarExcluida(empresa, "devolucao", entrada.id, entrada.numero, "nota de entrada que não é devolução");
+      continue;
+    }
 
     let vendedor = null;
     const referencia = extrairReferenciaOrigem(nota.obs);
@@ -207,7 +213,10 @@ async function coletarServicosSync(tokenV2, dataInicial, dataFinal, empresa) {
     const detalhe = await buscarDetalheNotaServico(tokenV2, n.id);
     const descricao = detalhe?.servico?.descricao || "";
     const excluido = DESCRICOES_SERVICO_EXCLUIDAS.some(d => descricao.toLowerCase().includes(d));
-    if (excluido) continue;
+    if (excluido) {
+      if (detalhe) await lib.registrarExcluida(empresa, "servico", n.id, n.numero, "serviço de apoio em vendas");
+      continue;
+    }
     const alt = alteracoes[normalizarNumero(n.numero)];
     resultado.push({
       numero: n.numero, id: n.id,
@@ -239,7 +248,10 @@ async function coletarPedidosMarcadosSync(tokenV2, marcador, margemDias, dataIni
     await sleep(PACE_MS);
     const detalhe = await buscarDetalhePedido(tokenV2, p.id);
     const temNotaFiscal = !!(detalhe && Number(detalhe.id_nota_fiscal) > 0);
-    if (temNotaFiscal) continue;
+    if (temNotaFiscal) {
+      await lib.registrarExcluida(empresa, tipoAlteracao, p.id, p.numero, "pedido já tem NF própria");
+      continue;
+    }
     const alt = alteracoes[normalizarNumero(p.numero)];
     resultado.push({
       numero: p.numero, id: p.id,
@@ -650,15 +662,14 @@ module.exports = async (req, res) => {
       const isoInicial = paraIso(dataInicial);
       const isoFinal = paraIso(dataFinal);
 
-      const [rLinhas, rStatus] = await Promise.all([
-        httpsRequest("GET", supaHost,
-          `/rest/v1/relatorio_cache?empresa=eq.${empresa}&data=gte.${isoInicial}&data=lte.${isoFinal}&select=*`,
-          null, supaHeaders),
+      // Período personalizado longo pode passar de 1.000 notas — lê tudo, em páginas.
+      const [linhasBrutas, rStatus] = await Promise.all([
+        lib.lerTodasLinhasSupabase(
+          `/rest/v1/relatorio_cache?empresa=eq.${empresa}&data=gte.${isoInicial}&data=lte.${isoFinal}&select=*`),
         httpsRequest("GET", supaHost,
           `/rest/v1/relatorio_cache_status?empresa=eq.${empresa}&select=ultima_atualizacao,sincronizado_desde,ultima_tentativa_em,ultimo_erro`,
           null, supaHeaders),
       ]);
-      const linhasBrutas = parseJSON(rLinhas.text);
       const status = parseJSON(rStatus.text)?.[0] || {};
 
       // Reaplica as correções da tela de Alterações e o DE-PARA de responsável

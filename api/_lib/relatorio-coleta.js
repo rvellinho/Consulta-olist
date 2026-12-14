@@ -504,15 +504,33 @@ async function atualizarStatusCache(empresa, isoInicialDesteSync) {
 // nota a nota — por isso dá pra rodar numa janela bem mais larga (semanas)
 // sem pesar no tempo de execução. Ver CLAUDE.md "Relatório de Vendas" pro
 // caso real que motivou isso (nota 013461, R$97, cancelada depois do sync).
+// O Supabase (PostgREST) devolve no máximo 1.000 linhas por consulta, em silêncio — sem erro e
+// sem aviso de que cortou. Achado ao vivo, 2026-12-14: o cache de produto da Rampa passou de
+// 1.000 notas (1.094), então buscarIdsCache via só 1.000 e ~94 notas já salvas pareciam
+// "faltando" TODO dia; a reposição automática gastava o tempo dela regravando essas e nunca
+// chegava na que faltava de verdade (NF 013816). Toda leitura que pode passar de 1.000 linhas
+// usa isto: lê de 1.000 em 1.000 até acabar, e erro de leitura vira erro, nunca lista menor.
+async function lerTodasLinhasSupabase(caminho) {
+  const supaHost = SUPABASE_URL.replace("https://", "");
+  const TAM = 1000;
+  const todas = [];
+  for (let offset = 0; ; offset += TAM) {
+    const r = await httpsRequest("GET", supaHost, `${caminho}&order=id.asc&limit=${TAM}&offset=${offset}`, null, supaHeaders);
+    if (r.status !== 200 && r.status !== 206) throw new Error(`falha ao ler ${caminho.split("?")[0]}: HTTP ${r.status} ${String(r.text).slice(0, 200)}`);
+    const pagina = parseJSON(r.text);
+    if (!Array.isArray(pagina)) throw new Error(`resposta inesperada ao ler ${caminho.split("?")[0]}`);
+    todas.push(...pagina);
+    if (pagina.length < TAM) return todas;
+  }
+}
+
 async function buscarIdsCache(empresa, tipo, dataInicial, dataFinal) {
   const supaHost = SUPABASE_URL.replace("https://", "");
   const isoInicial = paraIso(dataInicial);
   const isoFinal = paraIso(dataFinal);
-  const r = await httpsRequest("GET", supaHost,
-    `/rest/v1/relatorio_cache?tipo=eq.${tipo}&empresa=eq.${empresa}&data=gte.${isoInicial}&data=lte.${isoFinal}&select=id_olist`,
-    null, supaHeaders);
-  const data = parseJSON(r.text);
-  return (Array.isArray(data) ? data : []).map(l => l.id_olist).filter(Boolean);
+  const data = await lerTodasLinhasSupabase(
+    `/rest/v1/relatorio_cache?tipo=eq.${tipo}&empresa=eq.${empresa}&data=gte.${isoInicial}&data=lte.${isoFinal}&select=id_olist`);
+  return data.map(l => l.id_olist).filter(Boolean);
 }
 
 // Igual buscarIdsCache, mas devolve também a `data` já salva — usado só pra
@@ -524,12 +542,10 @@ async function buscarCacheIdData(empresa, tipo, dataInicial, dataFinal) {
   const supaHost = SUPABASE_URL.replace("https://", "");
   const isoInicial = paraIso(dataInicial);
   const isoFinal = paraIso(dataFinal);
-  const r = await httpsRequest("GET", supaHost,
-    `/rest/v1/relatorio_cache?tipo=eq.${tipo}&empresa=eq.${empresa}&data=gte.${isoInicial}&data=lte.${isoFinal}&select=id_olist,data`,
-    null, supaHeaders);
-  const data = parseJSON(r.text);
+  const data = await lerTodasLinhasSupabase(
+    `/rest/v1/relatorio_cache?tipo=eq.${tipo}&empresa=eq.${empresa}&data=gte.${isoInicial}&data=lte.${isoFinal}&select=id_olist,data`);
   const mapa = new Map();
-  (Array.isArray(data) ? data : []).forEach(l => { if (l.id_olist) mapa.set(String(l.id_olist), l.data); });
+  data.forEach(l => { if (l.id_olist) mapa.set(String(l.id_olist), l.data); });
   return mapa;
 }
 
@@ -560,11 +576,8 @@ async function buscarCacheNotasParaCorrecao(empresa, tipo, dataInicial, dataFina
   const supaHost = SUPABASE_URL.replace("https://", "");
   const isoInicial = paraIso(dataInicial);
   const isoFinal = paraIso(dataFinal);
-  const r = await httpsRequest("GET", supaHost,
-    `/rest/v1/relatorio_cache?tipo=eq.${tipo}&empresa=eq.${empresa}&data=gte.${isoInicial}&data=lte.${isoFinal}&select=id_olist,numero_nota,vendedor,data`,
-    null, supaHeaders);
-  const data = parseJSON(r.text);
-  return Array.isArray(data) ? data : [];
+  return lerTodasLinhasSupabase(
+    `/rest/v1/relatorio_cache?tipo=eq.${tipo}&empresa=eq.${empresa}&data=gte.${isoInicial}&data=lte.${isoFinal}&select=id_olist,numero_nota,vendedor,data`);
 }
 
 // PATCH parcial de vendedor/responsavel (e opcionalmente data) numa linha já
@@ -635,6 +648,46 @@ async function upsertCacheLinha(empresa, tipo, linha) {
   if (r.status >= 300) throw new Error(`falha ao repor ${tipo} ${linha.numero} no cache: HTTP ${r.status} ${String(r.text).slice(0, 200)}`);
 }
 
+// Notas/pedidos que a Olist lista como válidos mas que NUNCA entram no relatório pela nossa
+// própria regra (nota "vf-faturamento"/natureza excluída, entrada que não é devolução, serviço
+// de apoio em vendas, pedido que já tem NF própria). Sem guardar isso, o catch-up de
+// idsFaltantes (revalidar*) via essas notas como "faltando" TODO dia, buscava o detalhe de cada
+// uma de novo e gastava nelas o orçamento inteiro (ORCAMENTO_CATCHUP_MS, ~7 notas/dia) — nunca
+// chegava numa nota que faltava de verdade. Caso real, 2026-12-14: NF 013816 (Rampa, válida,
+// R$1.595,00) ficou fora do relatório por dias sem a reposição automática chegar nela.
+// Revisita cada exclusão depois de FRESCOR_EXCLUIDA_MS (pega marcador/natureza corrigidos depois).
+const FRESCOR_EXCLUIDA_MS = 30 * 24 * 60 * 60 * 1000;
+
+async function buscarExcluidasRecentes(empresa, tipo) {
+  const supaHost = SUPABASE_URL.replace("https://", "");
+  const desde = new Date(Date.now() - FRESCOR_EXCLUIDA_MS).toISOString();
+  const r = await httpsRequest("GET", supaHost,
+    `/rest/v1/relatorio_cache_excluidas?select=id_olist&empresa=eq.${empresa}&tipo=eq.${tipo}&verificado_em=gte.${encodeURIComponent(desde)}&limit=20000`,
+    null, supaHeaders);
+  if (r.status !== 200) throw new Error(`falha ao ler relatorio_cache_excluidas: HTTP ${r.status} ${String(r.text).slice(0, 200)}`);
+  const lista = parseJSON(r.text);
+  return new Set((Array.isArray(lista) ? lista : []).map(x => String(x.id_olist)));
+}
+
+// Só uma dica pra economizar chamadas — se falhar, a nota é conferida de novo amanhã. Nunca
+// derruba a coleta por isso.
+async function registrarExcluida(empresa, tipo, id, numero, motivo) {
+  if (!id) return;
+  try {
+    const supaHost = SUPABASE_URL.replace("https://", "");
+    const payload = JSON.stringify({ empresa, tipo, id_olist: String(id), numero_nota: numero != null ? String(numero) : null, motivo, verificado_em: new Date().toISOString() });
+    const r = await httpsRequest("POST", supaHost,
+      "/rest/v1/relatorio_cache_excluidas?on_conflict=empresa,tipo,id_olist",
+      payload, { ...supaHeaders, "Content-Length": Buffer.byteLength(payload), Prefer: "resolution=merge-duplicates,return=minimal" });
+    if (r.status >= 300) console.warn(`[relatorio] não gravou exclusão ${tipo} ${numero}: HTTP ${r.status}`);
+  } catch (e) { console.warn(`[relatorio] não gravou exclusão ${tipo} ${numero}: ${e.message}`); }
+}
+
+// Mais recente primeiro: nota nova faltando é o caso do dia a dia — não pode ficar atrás de backlog antigo.
+function maisRecentesPrimeiro(lista, campoData) {
+  return lista.slice().sort((a, b) => String(paraIso(b[campoData]) || "").localeCompare(String(paraIso(a[campoData]) || "")));
+}
+
 // tipoCache: "produto" | "devolucao"; tipoNotaOlist: "S" | "E" — reaproveita
 // buscarTodasNotas, que já filtra por situação válida na própria listagem.
 //
@@ -689,7 +742,8 @@ async function revalidarNotas(tokenV2, empresa, tipoCache, tipoNotaOlist, dataIn
     }
   }
 
-  const faltantes = validas.filter(n => !idsCacheSet.has(String(n.id)) && dentroDosUltimosDias(n.data_emissao, JANELA_CATCHUP_FALTANTES_DIAS));
+  const excluidas = await buscarExcluidasRecentes(empresa, tipoCache);
+  const faltantes = maisRecentesPrimeiro(validas.filter(n => !idsCacheSet.has(String(n.id)) && !excluidas.has(String(n.id)) && dentroDosUltimosDias(n.data_emissao, JANELA_CATCHUP_FALTANTES_DIAS)), "data_emissao");
   let adicionados = 0;
   const inicioCatchUp = Date.now();
   for (const n of faltantes) {
@@ -698,9 +752,15 @@ async function revalidarNotas(tokenV2, empresa, tipoCache, tipoNotaOlist, dataIn
     const detalhe = await buscarDetalheNotaFiscal(tokenV2, n.id);
     if (!detalhe) continue;
     if (tipoCache === "produto") {
-      if (temMarcador(detalhe, MARCADOR_VENDA_FUTURA_EXCLUIR) || naturezaProdutoExcluida(detalhe)) continue;
+      if (temMarcador(detalhe, MARCADOR_VENDA_FUTURA_EXCLUIR) || naturezaProdutoExcluida(detalhe)) {
+        await registrarExcluida(empresa, tipoCache, n.id, n.numero, "venda futura (faturamento) ou natureza excluída");
+        continue;
+      }
     } else if (tipoCache === "devolucao") {
-      if (!FINALIDADES_DEVOLUCAO.includes(String(detalhe.finalidade))) continue;
+      if (!FINALIDADES_DEVOLUCAO.includes(String(detalhe.finalidade))) {
+        await registrarExcluida(empresa, tipoCache, n.id, n.numero, "nota de entrada que não é devolução");
+        continue;
+      }
     }
     const alt = alteracoes[normalizarNumero(n.numero)];
     let vendedor = alt?.vendedor;
@@ -774,15 +834,20 @@ async function revalidarNotasServico(tokenV2, empresa, dataInicial, dataFinal) {
     }
   }
 
-  const faltantes = validas.filter(n => !idsCacheSet.has(String(n.id)) && dentroDosUltimosDias(n.data_emissao, JANELA_CATCHUP_FALTANTES_DIAS));
+  const excluidas = await buscarExcluidasRecentes(empresa, "servico");
+  const faltantes = maisRecentesPrimeiro(validas.filter(n => !idsCacheSet.has(String(n.id)) && !excluidas.has(String(n.id)) && dentroDosUltimosDias(n.data_emissao, JANELA_CATCHUP_FALTANTES_DIAS)), "data_emissao");
   let adicionados = 0;
   const inicioCatchUp = Date.now();
   for (const n of faltantes) {
     if (Date.now() - inicioCatchUp > ORCAMENTO_CATCHUP_MS) break;
     await sleep(PACE_MS);
     const detalhe = await buscarDetalheNotaServico(tokenV2, n.id);
+    if (!detalhe) continue;
     const descricao = detalhe?.servico?.descricao || "";
-    if (DESCRICOES_SERVICO_EXCLUIDAS.some(d => descricao.toLowerCase().includes(d))) continue;
+    if (DESCRICOES_SERVICO_EXCLUIDAS.some(d => descricao.toLowerCase().includes(d))) {
+      await registrarExcluida(empresa, "servico", n.id, n.numero, "serviço de apoio em vendas");
+      continue;
+    }
     const alt = alteracoes[normalizarNumero(n.numero)];
     let clienteCodigo = null;
     const cnpj = detalhe?.cliente?.cpf_cnpj || null;
@@ -845,20 +910,25 @@ async function revalidarPedidos(tokenV2, empresa, tipoCache, marcador, margemDia
 
   const inicioPeriodo = parseDataBR(dataInicial);
   const fimPeriodo = parseDataBR(dataFinal);
-  const faltantes = validos.filter(p => {
-    if (idsCacheSet.has(String(p.id))) return false;
+  const excluidas = await buscarExcluidasRecentes(empresa, tipoCache);
+  const faltantes = maisRecentesPrimeiro(validos.filter(p => {
+    if (idsCacheSet.has(String(p.id)) || excluidas.has(String(p.id))) return false;
     const dp = parseDataBR(p.data_prevista);
     if (!dp || dp < inicioPeriodo || dp > fimPeriodo) return false;
     return dentroDosUltimosDias(p.data_prevista, JANELA_CATCHUP_FALTANTES_DIAS);
-  });
+  }), "data_prevista");
   let adicionados = 0;
   const inicioCatchUp = Date.now();
   for (const p of faltantes) {
     if (Date.now() - inicioCatchUp > ORCAMENTO_CATCHUP_MS) break;
     await sleep(PACE_MS);
     const detalhe = await buscarDetalhePedido(tokenV2, p.id);
-    const temNotaFiscal = !!(detalhe && Number(detalhe.id_nota_fiscal) > 0);
-    if (temNotaFiscal) continue;
+    if (!detalhe) continue;
+    const temNotaFiscal = Number(detalhe.id_nota_fiscal) > 0;
+    if (temNotaFiscal) {
+      await registrarExcluida(empresa, tipoCache, p.id, p.numero, "pedido já tem NF própria");
+      continue;
+    }
     const alt = alteracoes[normalizarNumero(p.numero)];
     let clienteCodigo = null;
     const cnpj = detalhe?.cliente?.cpf_cnpj || null;
@@ -894,4 +964,5 @@ module.exports = {
   salvarNoCache, definirPrazoOlist,
   buscarDataMaisAntigaCache,
   revalidarNotas, revalidarNotasServico, revalidarPedidos,
+  registrarExcluida, lerTodasLinhasSupabase,
 };
