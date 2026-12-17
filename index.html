@@ -4188,7 +4188,7 @@ function renderTabelaFin(){
     return;
   }
   el("mf-tbody").innerHTML = lancamentosFin.map(l=>`
-    <tr>
+    <tr data-id="${l.id}">
       <td>${EMPRESAS[l.empresa]?.label || l.empresa}</td>
       <td>${l.ano}</td>
       <td>${MESES_NOME[l.mes-1]}</td>
@@ -4216,6 +4216,12 @@ async function editarLancamentoFin(id){
   el("mf-obs").value = l.observacao || "";
   el("mf-btn-salvar").textContent = "Atualizar";
   el("mf-btn-cancelar").classList.remove("hidden");
+  // O formulário fica no topo da janela e a lista é longa (parcelas lançadas
+  // até 2029): sem isso, clicar no ✏️ de uma linha lá embaixo preenchia o
+  // formulário fora da vista e parecia que a edição estava bloqueada.
+  document.querySelectorAll("#mf-tbody tr").forEach(tr=>tr.style.background = tr.dataset.id === String(id) ? "#fff4d6" : "");
+  document.querySelector("#modal-fin-overlay .modal-body").scrollTop = 0;
+  el("mf-valor").focus({ preventScroll: true });
 }
 
 function cancelarEdicaoFin(){
@@ -4225,6 +4231,7 @@ function cancelarEdicaoFin(){
   el("mf-obs").value = "";
   el("mf-btn-salvar").textContent = "Salvar";
   el("mf-btn-cancelar").classList.add("hidden");
+  document.querySelectorAll("#mf-tbody tr").forEach(tr=>tr.style.background = "");
 }
 
 async function salvarLancamentoFin(){
