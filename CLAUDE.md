@@ -2546,6 +2546,23 @@ listagem, só por ID direto** — não é a `dataVencimento` que importa pra ess
   lembrar de apagar os lançamentos manuais equivalentes (mesmo padrão de "caminho novo não desliga o
   antigo" já documentado no item 9 de "Erros conhecidos").
 
+#### Parcelas lançadas à mão passam a se atualizar sozinhas pela Olist (2026-12-17)
+Rafael perguntou se mudar valor/pagamento de uma parcela na Olist atualizava o DRE — não atualizava
+(eram cópias estáticas de 27/11; a parcela de dez/2026 já tinha mudado na Olist: R$1.179,58 → R$1.524,01
+e R$503,05 → R$645,26). Como a API devolve esses títulos normalmente **pelo id direto** (só não lista),
+dá pra manter igual à Olist:
+- `financeiro_lancamentos_manuais` ganhou `titulo_tiny_id` (bigint, único por empresa quando
+  preenchido — preenchido a partir do "Título Tiny N" da observação), `sincronizado_em` e `sync_erro`.
+- `?acao=parcelas-sync&empresa=` (`api/financeiro.js`, cron diário 08:40 UTC, só Rampa — a TF não tem
+  nenhum): relê cada título pelo id (`obterDetalheContaPagar`, com retentativa) e grava valor, ano/mês e
+  categoria. **Regra pedida pelo Rafael**: pago (`dataLiquidacao` preenchida) → mês do pagamento e
+  `valorPago`; em aberto → mês do vencimento e `valor` do título (mesmo regime de caixa das outras
+  despesas). Categoria só muda se a da Olist estiver mapeada em `financeiro_categorias`. Título
+  cancelado ou sem data/valor → não mexe no lançamento, grava `sync_erro`.
+- Na tela (modal de Lançamento Manual) esses lançamentos têm o selo "🔄 Olist" (vermelho "⚠ Olist" se
+  a última atualização deu erro) — **editar à mão é desfeito no dia seguinte**; a correção é na Olist.
+- Primeira rodada (local, contra produção): 61 conferidos, 2 alterados (as parcelas de dez/2026), 0 erros.
+
 #### Bug: lançamento manual com categoria real nunca passava por `resolverLeaf` — ficava preso como "Lançamento manual" genérico (achado e corrigido, 2026-11-27)
 Depois de lançar os dois títulos acima (R$635,00 e R$1.499,95, `codigo_grupo='6.02'`,
 `categoria_id=364700217` → "6.02.03 Parcelas de Empréstimos e Parcelamentos") em

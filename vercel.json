@@ -129,6 +129,10 @@
     {
       "path": "/api/financeiro?acao=sync-diario&empresa=tf",
       "schedule": "25 8 * * *"
+    },
+    {
+      "path": "/api/financeiro?acao=parcelas-sync",
+      "schedule": "40 8 * * *"
     }
   ]
 }

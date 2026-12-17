@@ -2590,6 +2590,97 @@ async function executarImpostosSync(req, res) {
 }
 
 // ============================================================================
+// Lançamentos manuais ligados a um título da Olist (titulo_tiny_id) — hoje as
+// parcelas dos dois parcelamentos de dívida federal, que a API nunca lista
+// (fora da janela de retenção do plano Tiny, ver CLAUDE.md "6.02.03") mas
+// devolve normalmente pelo id direto. Pedido do Rafael (2026-12-17): mantê-los
+// sempre iguais à Olist — valor, mês e categoria — pela regra de caixa das
+// despesas: pago → mês da data de pagamento e valor pago; em aberto → mês do
+// vencimento e valor do título. Um cron diário relê cada título pelo id.
+// ============================================================================
+
+const ORCAMENTO_PARCELAS_MS = 240000;
+
+function calcularLancamentoPeloTitulo(d) {
+  const pago = !!d.dataLiquidacao;
+  const dataRef = pago ? d.dataLiquidacao : d.dataVencimento;
+  const m = /^(\d{4})-(\d{2})/.exec(dataRef || "");
+  if (!m) return null;
+  const valor = pago && Number(d.valorPago) > 0 ? Number(d.valorPago) : Number(d.valor);
+  if (!Number.isFinite(valor)) return null;
+  return { ano: Number(m[1]), mes: Number(m[2]), valor: Math.round(valor * 100) / 100 };
+}
+
+async function sincronizarLancamentosComTitulo(empresa) {
+  const inicio = Date.now();
+  const r = await httpsRequest("GET", supaHost(),
+    `/rest/v1/financeiro_lancamentos_manuais?empresa=eq.${empresa}&titulo_tiny_id=not.is.null` +
+    `&select=id,ano,mes,valor,codigo_grupo,categoria_id,titulo_tiny_id&order=sincronizado_em.asc.nullsfirst`,
+    null, supaHeaders);
+  if (r.status !== 200) throw new Error(`falha ao ler lançamentos manuais: HTTP ${r.status}`);
+  const lancamentos = parseJSON(r.text);
+  if (!lancamentos.length) return { ok: true, empresa, total: 0, concluido: true };
+  const accessToken = await getAccessToken(empresa);
+  const categorias = await lerCategoriasMapeadas(empresa);
+  const resultado = { ok: true, empresa, total: lancamentos.length, conferidos: 0, alterados: [], erros: [], concluido: true };
+
+  for (const l of lancamentos) {
+    if (Date.now() - inicio > ORCAMENTO_PARCELAS_MS) { resultado.concluido = false; break; }
+    const agora = new Date().toISOString();
+    let updates;
+    try {
+      let d = null;
+      for (let tentativa = 1; tentativa <= MAX_TENTATIVAS_POR_TITULO; tentativa++) {
+        try { d = await obterDetalheContaPagar(empresa, l.titulo_tiny_id, accessToken); break; }
+        catch (e) {
+          if (tentativa === MAX_TENTATIVAS_POR_TITULO) throw e;
+          await pausaSeBloqueio(e, `parcela ${l.titulo_tiny_id}`);
+          await sleep(PACE_MS);
+        }
+      }
+      if (d.situacao === "cancelado") throw new Error("título cancelado na Olist — lançamento mantido como estava");
+      const novo = calcularLancamentoPeloTitulo(d);
+      if (!novo) throw new Error("título sem data de vencimento/pagamento ou valor");
+      updates = { ...novo, sincronizado_em: agora, sync_erro: null };
+      const cat = d.categoria?.id != null ? categorias[d.categoria.id] : null;
+      if (cat?.codigo_grupo) { updates.categoria_id = d.categoria.id; updates.codigo_grupo = cat.codigo_grupo; }
+      const mudou = updates.ano !== l.ano || updates.mes !== l.mes || updates.valor !== Number(l.valor) ||
+        (updates.categoria_id !== undefined && updates.categoria_id !== l.categoria_id);
+      if (mudou) {
+        updates.atualizado_em = agora;
+        resultado.alterados.push({ titulo: l.titulo_tiny_id, de: `${l.mes}/${l.ano} R$${l.valor}`, para: `${updates.mes}/${updates.ano} R$${updates.valor}` });
+      }
+      resultado.conferidos++;
+    } catch (e) {
+      updates = { sincronizado_em: agora, sync_erro: String(e.message).slice(0, 300) };
+      resultado.erros.push({ titulo: l.titulo_tiny_id, erro: updates.sync_erro });
+    }
+    const payload = JSON.stringify(updates);
+    const rp = await httpsRequest("PATCH", supaHost(), `/rest/v1/financeiro_lancamentos_manuais?id=eq.${l.id}`, payload,
+      { ...supaHeaders, "Content-Length": Buffer.byteLength(payload), Prefer: "return=minimal" });
+    if (rp.status >= 300) throw new Error(`falha ao gravar lançamento ${l.id}: HTTP ${rp.status} ${rp.text.slice(0, 200)}`);
+    await sleep(PACE_MS);
+  }
+  if (resultado.erros.length) console.error(`[parcelas-sync] ${empresa}: ${resultado.erros.length} erro(s)`, JSON.stringify(resultado.erros));
+  return resultado;
+}
+
+async function executarParcelasSync(req, res) {
+  const empresa = String(req.query.empresa || "rampa").toLowerCase();
+  const vercelCron = req.headers["x-vercel-cron-schedule"];
+  if (!vercelCron && req.method === "GET") return res.status(200).json({ ok: true });
+  if (CRON_SECRET && req.headers.authorization !== `Bearer ${CRON_SECRET}` && !vercelCron) {
+    return res.status(401).json({ erro: "não autorizado" });
+  }
+  try {
+    return res.status(200).json(await sincronizarLancamentosComTitulo(empresa));
+  } catch (e) {
+    console.error("[parcelas-sync] erro fatal:", e.message);
+    return res.status(500).json({ erro: e.message });
+  }
+}
+
+// ============================================================================
 // Análise Complementar (Margem de Produtos por vendedor + Fretes) — separada
 // do DRE, só Rampa por enquanto (pedido do Rafael, 2026-12-02). Reaproveita
 // a mesma montagem do DRE (montarDRE) pra 1.01/1.02/2.04/2.08/5.01 — nunca
@@ -2783,6 +2874,11 @@ module.exports = async (req, res) => {
   // catalogação) — isolado do sync-diário de propósito, ver seção "Impostos".
   if (req.query.acao === "impostos-sync") {
     return executarImpostosSync(req, res);
+  }
+
+  // Lançamentos manuais ligados a título da Olist (parcelamentos) — cron.
+  if (req.query.acao === "parcelas-sync") {
+    return executarParcelasSync(req, res);
   }
 
   try {

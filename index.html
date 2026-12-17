@@ -4182,6 +4182,16 @@ function descricaoCategoriaFin(l){
   return l.subitem || "—";
 }
 
+// Lançamento ligado a um título da Olist (parcelamentos): uma rotina diária
+// atualiza valor, mês e categoria a partir da Olist — editar aqui na mão é
+// desfeito no dia seguinte, por isso o selo avisa.
+function seloTituloFin(l){
+  if(!l.titulo_tiny_id) return "";
+  const quando = l.sincronizado_em ? new Date(l.sincronizado_em).toLocaleString("pt-BR") : "ainda não";
+  if(l.sync_erro) return ` <span title="Título ${l.titulo_tiny_id} na Olist — erro na última atualização (${quando}): ${l.sync_erro.replace(/"/g,"'")}" style="color:var(--red);font-size:11px;white-space:nowrap;">⚠ Olist</span>`;
+  return ` <span title="Título ${l.titulo_tiny_id} na Olist — valor e mês atualizados automaticamente todo dia (última: ${quando}). Editar aqui é desfeito na próxima atualização; altere na Olist." style="color:var(--mt);font-size:11px;white-space:nowrap;">🔄 Olist</span>`;
+}
+
 function renderTabelaFin(){
   if(!lancamentosFin.length){
     el("mf-tbody").innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--mt);padding:16px;">Nenhum lançamento manual ainda.</td></tr>`;
@@ -4193,7 +4203,7 @@ function renderTabelaFin(){
       <td>${l.ano}</td>
       <td>${MESES_NOME[l.mes-1]}</td>
       <td>${descricaoGrupoFin(l.codigo_grupo)}</td>
-      <td>${descricaoCategoriaFin(l)}</td>
+      <td>${descricaoCategoriaFin(l)}${seloTituloFin(l)}</td>
       <td style="text-align:right;">${formatarMoeda(Number(l.valor))}</td>
       <td style="text-align:right;white-space:nowrap;">
         <button class="btn-sec" style="padding:5px 10px;font-size:12px;" onclick="editarLancamentoFin(${l.id})">✏️</button>
