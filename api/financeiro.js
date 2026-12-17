@@ -2533,7 +2533,42 @@ async function sincronizarImpostosTitulos(empresa, accessToken, categorias, data
   }
   await upsertImpostos(empresa, linhas);
   await upsertRevisados(empresa, revisadosNestaChamada);
-  return { ok: true, concluido: true, processados, totalIds: ids.length, impostos: linhas.length, falhas };
+  const removidos = await limparImpostosExcluidosNaOlist(empresa, accessToken, ids, dataIniVenc, fimMesAtual, inicio);
+  return { ok: true, concluido: true, processados, totalIds: ids.length, impostos: linhas.length, falhas, removidos };
+}
+
+// Título apagado (ou cancelado) na Olist depois de catalogado nunca mais
+// aparece na listagem — e o loop acima só revisita o que a listagem traz,
+// então ele ficava no catálogo pra sempre. Achado ao vivo (2026-12-17):
+// "AGUIA - GUIA - ICMS", R$10.000, venc. 11/12, catalogado em 03/12 e
+// apagado na Olist depois. Pra cada título do catálogo dentro da janela
+// que sumiu da listagem, confirma pelo id direto (nunca apaga só por não
+// estar na listagem: título com emissão de mais de 24 meses também some da
+// listagem — ver CLAUDE.md "6.02.03" — mas continua existindo pelo id).
+// Só apaga com 404 ou situação cancelada; qualquer outro erro deixa como está.
+async function limparImpostosExcluidosNaOlist(empresa, accessToken, idsListagem, dataIni, dataFim, inicio) {
+  const naListagem = new Set(idsListagem.map(Number));
+  const r = await httpsRequest("GET", supaHost(),
+    `/rest/v1/financeiro_impostos_titulos?empresa=eq.${empresa}` +
+    `&data_vencimento=gte.${dataIni}&data_vencimento=lte.${dataFim}&select=titulo_id`,
+    null, supaHeaders);
+  if (r.status !== 200) throw new Error(`leitura financeiro_impostos_titulos: HTTP ${r.status} - ${r.text.slice(0, 300)}`);
+  const sumidos = (parseJSON(r.text) || []).map(l => Number(l.titulo_id)).filter(id => !naListagem.has(id));
+  const removidos = [];
+  for (const id of sumidos) {
+    if (Date.now() - inicio > ORCAMENTO_IMPOSTOS_MS) break; // termina na próxima chamada
+    await sleep(PACE_MS);
+    const rd = await httpsRequest("GET", "api.tiny.com.br", `/public-api/v3/contas-pagar/${id}`, null, { Authorization: "Bearer " + accessToken });
+    const cancelado = rd.status === 200 && /^cancelad/i.test(String(parseJSON(rd.text)?.situacao || ""));
+    if (rd.status === 404 || cancelado) {
+      await excluirImposto(empresa, id);
+      removidos.push(id);
+      console.log(`[impostos-sync:${empresa}] título ${id} removido do catálogo (${rd.status === 404 ? "não existe mais na Olist" : "cancelado"})`);
+    } else if (rd.status !== 200) {
+      await pausaSeBloqueio(new Error(`HTTP ${rd.status} - ${rd.text.slice(0, 200)}`), `contas-pagar ${id}`);
+    }
+  }
+  return removidos;
 }
 
 async function buscarImpostosConfirmados(empresas, ano, mes) {
@@ -2638,7 +2673,7 @@ async function sincronizarLancamentosComTitulo(empresa) {
           await sleep(PACE_MS);
         }
       }
-      if (d.situacao === "cancelado") throw new Error("título cancelado na Olist — lançamento mantido como estava");
+      if (/^cancelad/i.test(String(d.situacao || ""))) throw new Error("título cancelado na Olist — lançamento mantido como estava");
       const novo = calcularLancamentoPeloTitulo(d);
       if (!novo) throw new Error("título sem data de vencimento/pagamento ou valor");
       updates = { ...novo, sincronizado_em: agora, sync_erro: null };

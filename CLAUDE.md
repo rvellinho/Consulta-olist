@@ -2245,6 +2245,18 @@ inteiro (`classificarPorHistorico`/`PADROES_HISTORICO_5_01`) de vez.
   original de 2026-11-20, categoria criada depois do lançamento), a única forma de ele entrar no
   DRE agora é retaguear a categoria real na Tiny — não existe mais fallback automático.
 
+#### Título apagado na Olist ficava no catálogo de Impostos pra sempre (achado e corrigido, 2026-12-17)
+Rafael viu na tela de Impostos um "AGUIA - GUIA - ICMS" (Secretaria da Fazenda do RS, R$10.000,
+venc. 11/12/2026, id 363915443) que não existia na Olist. Confirmado: `GET /contas-pagar/363915443`
+devolve 404 ("Conta a pagar não localizada") — foi catalogado em 03/12, quando existia, e apagado
+na Olist depois. Como o sync de Impostos só revisita o que a listagem traz, um título apagado (ou
+cancelado) nunca mais era olhado e ficava no catálogo. **Corrigido**
+(`limparImpostosExcluidosNaOlist`, `api/financeiro.js`): ao terminar a fila, todo título do
+catálogo dentro da janela que sumiu da listagem é conferido pelo id direto — só sai do catálogo
+com 404 ou situação cancelada (nunca só por não estar na listagem, porque título com emissão de
+mais de 24 meses também some da listagem e continua existindo — ver "6.02.03"). Rodado na Rampa:
+removeu só esse título (14 → 13 no catálogo).
+
 #### Duas tabelas novas abaixo do DRE: Resultado com Amortizações + Fora do DRE (2026-11-26)
 Mesmo pedido do Rafael acima (junto com a remoção da classificação por histórico): confirmou que o
 desenho atual já está certo pro resto (5.01 catalogado manual → DRE por competência; despesa de
