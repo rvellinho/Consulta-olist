@@ -651,8 +651,9 @@ paga não é o custo da venda).
   - Despesas (`2.xx`/`3.01`/`3.02`): fonte `contas_pagar`, mês = `dataLiquidacao` (data em que
     foi de fato pago), mesma janela alargada por vencimento.
   - CMV/Estoques (`4.01`): fonte `notas_fiscais_itens` — **não** vem de `contas_pagar` desde
-    2026-11-21 (ver "CMV real" abaixo). Insumos de Serviços (`4.02`) continua `regime='manual'`,
-    sem fonte automática — só lançamento manual, igual antes.
+    2026-11-21 (ver "CMV real" abaixo). Insumos de Serviços (`4.02`): desde 2026-12-17 vem de
+    `contas_pagar` por caixa (mês do pagamento), igual as despesas — ver "Contas recategorizadas na
+    Olist ficavam presas na categoria antiga" abaixo. Antes era só lançamento manual.
 - **`financeiro_mensal`**: uma linha por título (não por categoria somada) — chave única
   `(empresa, titulo_tipo, titulo_id)`. A soma por categoria/mês é feita em tempo de leitura em
   `api/financeiro.js`, nunca gravada pré-somada. **Isso não é acidental** — ver "Bug de
@@ -701,8 +702,8 @@ outubro pode só ser vendido em dezembro). Produziu ~R$627 mil de "CMV" incorret
   `api/financeiro.js` decide entre os dois.
 - **Só cobre o grupo `4.01` (Estoques)** — mercadoria física vendida. **Não cobre `4.02` (Insumos
   de Serviços)**: não existe hoje uma forma confiável de ligar "material gasto numa nota de
-  serviço" a produtos/custo; `4.02` continua `regime='manual'`, sem automação. Se precisar
-  automatizar isso no futuro, é um desenho novo, separado deste.
+  serviço" a produtos/custo pela nota. **Atualizado 2026-12-17**: `4.02` passou a vir dos títulos de
+  contas a pagar que a própria TF categoriza em "4.02.01 Materiais usados em serviços" (por caixa).
 - **Produto sem custo cadastrado conta como custo R$0 nesse item** (não trava o cálculo da nota
   inteira) — o sync loga quantos itens de cada lote ficaram sem custo
   (`checkpoint (cmv): X/Y — N/M itens sem custo cadastrado neste lote`). **Testado ao vivo em
@@ -2308,6 +2309,19 @@ do DRE que filtrava por `entra_dre`) — não precisou de nenhuma chamada nova �
   drill-down normal mostrando os títulos reais (BMP, Secretaria da Fazenda do RS — parcelamento de
   ICMS, Itaú). TF também testado: `gruposForaDre` mostra corretamente "5.02.03 Parcelas..." (texto
   próprio da TF) dentro do mesmo `codigo_grupo` "6.02".
+
+### Contas recategorizadas na Olist ficavam presas na categoria antiga (achado e corrigido, 2026-12-17)
+Rafael mudou na Olist a categoria de várias contas da TF (de "2.05.09 Material de escritório e
+consumo" pra "4.02.01 Materiais usados em serviços"), e o DRE continuou mostrando em 2.05.09. Causa:
+no loop de contas a pagar (`filaPagar`), um título cuja categoria cai num grupo que esse caminho não
+grava (grupo `regime='manual'` como era o 4.02, grupo 4.01 que vem de nota×custo, ou categoria
+`forca_manual`) não entrava em nenhum ramo — nem gravava a categoria nova nem apagava a linha antiga
+(mesmo padrão de "upsert nunca apaga"). E título que JÁ nascia em 4.02 nunca entrava no DRE.
+- **Corrigido**: esses casos agora chamam `excluirMensal` (tira a linha antiga). E, decisão do Rafael,
+  o grupo 4.02 passou a `regime='caixa'`, `fonte_tiny='contas_pagar'` (migration
+  `plano_contas_4_02_caixa_contas_pagar`) — conta paga em 4.02 entra no DRE pelo mês do pagamento.
+- Outubro e novembro da TF reprocessados com `mesFechamento` pra puxar tudo (inclusive as contas que
+  sempre estiveram em 4.02 e nunca tinham entrado).
 
 ### Despesa paga lançada depois na Tiny nunca aparecia + `ultima_tentativa_em` congelado há dias (achado e corrigido, 2026-11-26)
 Rafael reportou: 3 despesas da TF de outubro (OLIST - CONTA DIGITAL "TF - DÉBITO DE TITULOS"

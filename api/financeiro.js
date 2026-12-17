@@ -1451,7 +1451,11 @@ async function executarSyncDiario(req, res) {
         const d = await obterDetalheContaPagar(empresa, item.id, accessToken);
         const catId = d.categoria?.id;
         const cat = catId != null ? categorias[catId] : null;
-        if (!(cat && cat.forca_manual)) {
+        if (cat && cat.forca_manual) {
+          // Categoria só por lançamento manual — se o título tinha sido gravado
+          // antes com outra categoria, tira (upsert nunca apaga).
+          await excluirMensal(empresa, "pagar", item.id);
+        } else {
           // Categoria=null (ex: categoria criada na Tiny depois do título já
           // ter sido lançado) fica como "não classificado" — decisão do
           // Rafael, 2026-11-26: removida a classificação por texto do
@@ -1505,6 +1509,13 @@ async function executarSyncDiario(req, res) {
                 descricao, historico: d.historico || null,
               });
             }
+          } else if (linha && !(linha.regime === "caixa" || (linha.regime === "competencia" && linha.fonte_tiny === "contas_pagar"))) {
+            // Categoria de um grupo que não vem de contas a pagar (ex: 4.01, que
+            // vem de nota×custo, ou grupo só manual). Achado ao vivo (2026-12-17):
+            // títulos da TF recategorizados na Olist de 2.05.09 pra 4.01.01
+            // ficavam presos na categoria antiga no DRE, porque nenhum ramo
+            // acima gravava nem apagava nada. Tira a linha antiga.
+            await excluirMensal(empresa, "pagar", item.id);
           }
         }
       } catch (erroRede) {
